@@ -44,6 +44,8 @@ export interface Shift {
   flexibleHours?: boolean;
   /** Pay the company overtime rule to people on this shift; absent = true. */
   countOvertime?: boolean;
+  /** Count time after the end time (from the start to the real punch-out); Late unchanged. */
+  countAfterEnd?: boolean;
   lunch?: ShiftLunch;
   /** Every employee on it (primary or one of several), active or not. */
   employees?: number;

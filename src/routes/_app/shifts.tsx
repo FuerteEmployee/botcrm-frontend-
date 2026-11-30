@@ -73,7 +73,7 @@ const toMins = (hhmm: string): number => {
  */
 function shiftSummary(f: {
   startTime: string; endTime: string; is24Hours: boolean; workDays: string[];
-  halfDayLatePunchInMin: number; halfDayEarlyPunchOutMin: number; fullDayMins?: number | null; halfDayMinHours?: number; halfDayLateAfterMin?: number; flexibleHours?: boolean; countOvertime?: boolean;
+  halfDayLatePunchInMin: number; halfDayEarlyPunchOutMin: number; fullDayMins?: number | null; halfDayMinHours?: number; halfDayLateAfterMin?: number; flexibleHours?: boolean; countOvertime?: boolean; countAfterEnd?: boolean;
   lunch: { mode: LunchMode; startTime?: string | null; endTime?: string | null; durationMins?: number | null; minMins?: number | null; maxMins?: number | null };
 }, company: CompanyRules): { text: string; tone: string }[] {
   const start = toMins(f.startTime);
@@ -106,8 +106,19 @@ function shiftSummary(f: {
       lines.push({ tone: "bg-muted-foreground/50", text: `"Half Day if later than" (${f.halfDayLateAfterMin} min) is not used while Flexible hours is on. It applies again if you turn Flexible hours off.` });
     }
   }
+  // Count time after the end: start still fenced, Late unchanged (shift_status
+  // sessionCreditInterval, attendance_helpers.countsAfterShiftEnd).
+  const afterEnd = !flex && !!f.countAfterEnd;
+  if (afterEnd) {
+    lines.push({
+      tone: "bg-success",
+      text: `Time after ${to12hLabel(f.endTime)} counts: hours run from ${to12hLabel(f.startTime)} (arriving earlier adds nothing) to the real punch-out. Late is still marked from ${to12hLabel(f.startTime)}, and staying late can complete the hours for a Full Day.`,
+    });
+  }
   if (f.countOvertime === false) {
     lines.push({ tone: "bg-muted-foreground/50", text: "No overtime is paid to people on this shift, however long they work." });
+  } else if (afterEnd) {
+    lines.push({ tone: "bg-warning", text: `Overtime is paid on this shift under the company rule, and time after ${to12hLabel(f.endTime)} now counts towards it. Switch off "Pay overtime" below if you only want the hours shown.` });
   } else if (flex) {
     lines.push({ tone: "bg-warning", text: `Overtime is paid on this shift under the company rule, and on a flexible shift time after ${to12hLabel(f.endTime)} counts towards it. Switch off "Pay overtime" below if long days only make up the hours.` });
   }
@@ -450,7 +461,7 @@ function ShiftsPage() {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<BackendShift | null>(null);
   const [globalWorkDays, setGlobalWorkDays] = useState<string[]>(["M", "T", "W", "Th", "F", "Sa"]);
-  const [form, setForm] = useState({ name: "", startTime: "09:00", endTime: "18:00", workDays: ["M", "T", "W", "Th", "F", "Sa"], is24Hours: false, halfDayLatePunchInMin: 0, halfDayEarlyPunchOutMin: 0, fullDayMins: null as number | null, halfDayMinHours: 0, halfDayLateAfterMin: 0, flexibleHours: false, countOvertime: true, lunch: { mode: "fixed_window" as LunchMode, startTime: "13:00", endTime: "14:00", durationMins: 60, minMins: 30 as number | null, maxMins: 90 as number | null } });
+  const [form, setForm] = useState({ name: "", startTime: "09:00", endTime: "18:00", workDays: ["M", "T", "W", "Th", "F", "Sa"], is24Hours: false, halfDayLatePunchInMin: 0, halfDayEarlyPunchOutMin: 0, fullDayMins: null as number | null, halfDayMinHours: 0, halfDayLateAfterMin: 0, flexibleHours: false, countOvertime: true, countAfterEnd: false, lunch: { mode: "fixed_window" as LunchMode, startTime: "13:00", endTime: "14:00", durationMins: 60, minMins: 30 as number | null, maxMins: 90 as number | null } });
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const { defaultLayout, updateDefaultLayout } = useLayoutSettings();
@@ -578,7 +589,7 @@ function ShiftsPage() {
   const openAdd = () => {
     setEditing(null);
     setFollowsCompanyDays(false);
-    setForm({ name: "", startTime: "09:00", endTime: "18:00", workDays: globalWorkDays, is24Hours: false, halfDayLatePunchInMin: 0, halfDayEarlyPunchOutMin: 0, fullDayMins: null as number | null, halfDayMinHours: 0, halfDayLateAfterMin: 0, flexibleHours: false, countOvertime: true, lunch: { mode: "fixed_window" as LunchMode, startTime: "13:00", endTime: "14:00", durationMins: 60, minMins: 30 as number | null, maxMins: 90 as number | null } });
+    setForm({ name: "", startTime: "09:00", endTime: "18:00", workDays: globalWorkDays, is24Hours: false, halfDayLatePunchInMin: 0, halfDayEarlyPunchOutMin: 0, fullDayMins: null as number | null, halfDayMinHours: 0, halfDayLateAfterMin: 0, flexibleHours: false, countOvertime: true, countAfterEnd: false, lunch: { mode: "fixed_window" as LunchMode, startTime: "13:00", endTime: "14:00", durationMins: 60, minMins: 30 as number | null, maxMins: 90 as number | null } });
     setOpen(true);
   };
 
@@ -601,6 +612,7 @@ function ShiftsPage() {
       halfDayLateAfterMin: s.halfDayLateAfterMin || 0,
       flexibleHours: s.flexibleHours === true,
       countOvertime: s.countOvertime !== false,
+      countAfterEnd: s.countAfterEnd === true,
       lunch: {
         mode: initialMode,
         // Defaults for the inputs the SAVED mode does not use, so switching
@@ -902,6 +914,11 @@ function ShiftsPage() {
                             Flexible hours
                           </Badge>
                         )}
+                        {s.countAfterEnd && !s.flexibleHours && (
+                          <Badge variant="secondary" className="text-[11px] font-medium px-2 py-0.5 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-none" title="Time after the shift end counts">
+                            Counts after end
+                          </Badge>
+                        )}
                         {s.countOvertime === false && (
                           <Badge variant="secondary" className="text-[11px] font-medium px-2 py-0.5 bg-slate-500/10 text-slate-700 dark:text-slate-300 border-none" title="No overtime is paid on this shift">
                             No overtime
@@ -950,6 +967,11 @@ function ShiftsPage() {
                     {s.flexibleHours && (
                       <Badge variant="secondary" className="ml-2 text-[11px] font-medium px-1.5 py-0 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-none" title="All time worked counts; nobody is marked Late">
                         Flexible hours
+                      </Badge>
+                    )}
+                    {s.countAfterEnd && !s.flexibleHours && (
+                      <Badge variant="secondary" className="ml-2 text-[11px] font-medium px-1.5 py-0 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-none" title="Time after the shift end counts">
+                        Counts after end
                       </Badge>
                     )}
                     {s.countOvertime === false && (
@@ -1216,6 +1238,32 @@ function ShiftsPage() {
                 ) : null;
               })()}
             </div>
+
+            {/* Count time after the end (Shift.countAfterEnd). Covered by
+                Flexible hours when that is on, so it is hidden then. */}
+            {!form.flexibleHours && (
+              <div className={cn(
+                "px-3 py-2 rounded-xl border transition-all space-y-1",
+                form.countAfterEnd ? "bg-primary/5 border-primary/40" : "bg-muted/20 border-border/40"
+              )}>
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-[12px] font-bold text-foreground">
+                    Count time after shift end
+                    <span className="ml-1.5 font-normal text-muted-foreground">real punch-out</span>
+                  </p>
+                  <Switch
+                    checked={form.countAfterEnd}
+                    onCheckedChange={(v) => setForm(prev => ({ ...prev, countAfterEnd: v }))}
+                    aria-label="Count time after shift end"
+                  />
+                </div>
+                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                  {form.countAfterEnd
+                    ? "On: hours run from the shift start to the real punch-out, so staying after the end time counts. Arriving early still adds nothing, and Late is still marked."
+                    : "Off: hours stop at the shift end time, even if the person stays later."}
+                </p>
+              </div>
+            )}
 
             {/* Overtime per shift: on = the company rule, exactly as before. */}
             <div className={cn(
