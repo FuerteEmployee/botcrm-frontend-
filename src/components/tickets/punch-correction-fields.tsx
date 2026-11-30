@@ -246,7 +246,7 @@ export function PunchCorrectionFields({
           <p className="text-[12px] text-slate-500">
             {field === "punchIn"
               ? `Pick a time before ${fmt12(ctx.punchIn)}${ctx.shift && !ctx.shift.flexibleHours ? `, not before ${fmt12(ctx.shift.start)}` : ""}.`
-              : `Pick a time after ${fmt12(ctx.lastSessionPunchIn || ctx.punchIn)}${ctx.shift && !ctx.shift.flexibleHours ? `, not after ${fmt12(ctx.shift.end)}` : ""}.`}
+              : `Pick a time after ${fmt12(ctx.lastSessionPunchIn || ctx.punchIn)}${ctx.shift && !ctx.shift.flexibleHours && !ctx.shift.countAfterEnd ? `, not after ${fmt12(ctx.shift.end)}` : ""}.`}
           </p>
         )}
       </div>

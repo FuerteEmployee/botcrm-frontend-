@@ -31,6 +31,7 @@ export interface CorrectionContext {
     end: string;
     /** Flexible hours: the times are the usual hours, not limits on the pick. */
     flexibleHours?: boolean;
+    countAfterEnd?: boolean;
   } | null;
   pendingPunchIn: boolean;
   pendingPunchOut: boolean;
@@ -142,7 +143,8 @@ export function correctionProblem(
     if (back > after && requested <= back)
       return `Please pick a time after your lunch break ended (${fmt12(back)}).`;
   }
-  if (bounds && requested > +new Date(bounds.end)) {
+  // A shift that counts time after its end takes a later punch-out too.
+  if (bounds && !bounds.countAfterEnd && requested > +new Date(bounds.end)) {
     return `Your shift ends at ${fmt12(bounds.end)}. You cannot ask for a punch-out after that.`;
   }
   if (ctx.punchOut && Math.abs(+new Date(ctx.punchOut) - requested) < 60 * 1000) {
