@@ -25,7 +25,6 @@ import {
   Fingerprint,
   ScanFace,
   Search,
-  ShieldCheck,
 } from "lucide-react";
 import { useState, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -82,12 +81,13 @@ const NAV: NavItem[] = [
   { to: "/expenses", label: "Expense Management", icon: Receipt, featureKey: "expenses" },
   { to: "/users", label: "Users", icon: UserCog, adminOnly: true },
   { to: "/billing", label: "Plan & Billing", icon: CreditCard, adminOnly: true },
-  { to: "/activity-log", label: "Activity Log", icon: ShieldCheck, adminOnly: true },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 
 /** Minimum pixels cursor must move before a click becomes a drag */
 const DRAG_THRESHOLD = 6;
+/** Holding "Settings" this long opens the hidden Activity Log (owner only). */
+const HIDDEN_HOLD_MS = 5000;
 
 export function AppSidebar({
   open,
@@ -171,12 +171,54 @@ export function AppSidebar({
       const startY = e.clientY;
       let dragging = false;
 
+      // Hidden entry: holding "Settings" still for 5 s opens the Activity Log
+      // (owner only; it is not in the menu). A drag, a move, or letting go
+      // earlier cancels it. Android may cancel the pointer on a long press,
+      // so release and movement are also watched through touch events.
+      let holdTimer: number | null = null;
+      const stopHold = () => {
+        if (holdTimer !== null) window.clearTimeout(holdTimer);
+        holdTimer = null;
+        window.removeEventListener("touchend", stopHold);
+        window.removeEventListener("touchmove", onTouchMove);
+      };
+      const onTouchMove = (tm: TouchEvent) => {
+        const t = tm.touches[0];
+        if (t && Math.hypot(t.clientX - startX, t.clientY - startY) > DRAG_THRESHOLD) stopHold();
+      };
+      if (orderedNavRef.current[idx]?.to === "/settings" && !isSubadmin) {
+        window.addEventListener("touchend", stopHold);
+        window.addEventListener("touchmove", onTouchMove, { passive: true });
+        holdTimer = window.setTimeout(() => {
+          holdTimer = null;
+          stopHold();
+          // The finger is still down: swallow the click its release makes,
+          // or the Settings link would open instead.
+          const eatClick = (ce: Event) => {
+            ce.preventDefault();
+            ce.stopImmediatePropagation();
+          };
+          window.addEventListener("click", eatClick, true);
+          const released = () => {
+            window.removeEventListener("pointerup", released, true);
+            window.removeEventListener("touchend", released, true);
+            window.setTimeout(() => window.removeEventListener("click", eatClick, true), 500);
+          };
+          window.addEventListener("pointerup", released, true);
+          window.addEventListener("touchend", released, true);
+          navigator.vibrate?.(40);
+          onClose();
+          navigate({ to: "/activity-log" });
+        }, HIDDEN_HOLD_MS);
+      }
+
       const onMove = (mv: PointerEvent) => {
         const dx = mv.clientX - startX;
         const dy = mv.clientY - startY;
 
         // â”€â”€ Activate drag once threshold is exceeded â”€â”€
         if (!dragging && Math.sqrt(dx * dx + dy * dy) > DRAG_THRESHOLD) {
+          stopHold();
           dragging = true;
           dragIndexRef.current = idx;
           overIndexRef.current = idx;
@@ -195,7 +237,9 @@ export function AppSidebar({
         }
       };
 
-      const onUp = () => {
+      const onUp = (ue: PointerEvent) => {
+        // A pointercancel is how Android reports a long press, not a release.
+        if (ue.type !== "pointercancel") stopHold();
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
@@ -232,7 +276,7 @@ export function AppSidebar({
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
     },
-    [reorder],
+    [reorder, isSubadmin, navigate, onClose],
   );
 
   const handleLogout = async () => {
@@ -343,6 +387,9 @@ export function AppSidebar({
                       itemRefs.current[idx] = el;
                     }}
                     onPointerDown={(e) => handleItemPointerDown(e, idx)}
+                    // No long-press menu or link preview on the hidden hold.
+                    onContextMenu={item.to === "/settings" ? (e) => e.preventDefault() : undefined}
+                    style={item.to === "/settings" ? { WebkitTouchCallout: "none" } : undefined}
                     className={cn(
                       "relative mb-0.5 rounded-xl transition-all duration-100",
                       // When nothing is being dragged: show grab cursor on hover
