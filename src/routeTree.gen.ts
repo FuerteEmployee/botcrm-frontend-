@@ -58,6 +58,7 @@ import { Route as AppAttendanceRouteImport } from './routes/_app/attendance'
 import { Route as AppAssetsRouteImport } from './routes/_app/assets'
 import { Route as AppAnnouncementsRouteImport } from './routes/_app/announcements'
 import { Route as AppAdvanceSalaryRouteImport } from './routes/_app/advance-salary'
+import { Route as AppActivityLogRouteImport } from './routes/_app/activity-log'
 import { Route as AppEmployeesIndexRouteImport } from './routes/_app/employees.index'
 import { Route as AppAssetsIndexRouteImport } from './routes/_app/assets.index'
 import { Route as AppEmployeesCreateRouteImport } from './routes/_app/employees.create'
@@ -308,6 +309,11 @@ const AppAdvanceSalaryRoute = AppAdvanceSalaryRouteImport.update({
   path: '/advance-salary',
   getParentRoute: () => AppRoute,
 } as any)
+const AppActivityLogRoute = AppActivityLogRouteImport.update({
+  id: '/activity-log',
+  path: '/activity-log',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppEmployeesIndexRoute = AppEmployeesIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -339,6 +345,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/super': typeof SuperRouteWithChildren
   '/user': typeof UserRouteWithChildren
+  '/activity-log': typeof AppActivityLogRoute
   '/advance-salary': typeof AppAdvanceSalaryRoute
   '/announcements': typeof AppAnnouncementsRoute
   '/assets': typeof AppAssetsRouteWithChildren
@@ -393,6 +400,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/super': typeof SuperRouteWithChildren
+  '/activity-log': typeof AppActivityLogRoute
   '/advance-salary': typeof AppAdvanceSalaryRoute
   '/announcements': typeof AppAnnouncementsRoute
   '/attendance': typeof AppAttendanceRoute
@@ -448,6 +456,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/super': typeof SuperRouteWithChildren
   '/user': typeof UserRouteWithChildren
+  '/_app/activity-log': typeof AppActivityLogRoute
   '/_app/advance-salary': typeof AppAdvanceSalaryRoute
   '/_app/announcements': typeof AppAnnouncementsRoute
   '/_app/assets': typeof AppAssetsRouteWithChildren
@@ -505,6 +514,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/super'
     | '/user'
+    | '/activity-log'
     | '/advance-salary'
     | '/announcements'
     | '/assets'
@@ -559,6 +569,7 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/super'
+    | '/activity-log'
     | '/advance-salary'
     | '/announcements'
     | '/attendance'
@@ -613,6 +624,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/super'
     | '/user'
+    | '/_app/activity-log'
     | '/_app/advance-salary'
     | '/_app/announcements'
     | '/_app/assets'
@@ -1017,6 +1029,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAdvanceSalaryRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/activity-log': {
+      id: '/_app/activity-log'
+      path: '/activity-log'
+      fullPath: '/activity-log'
+      preLoaderRoute: typeof AppActivityLogRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/employees/': {
       id: '/_app/employees/'
       path: '/'
@@ -1086,6 +1105,7 @@ const AppEmployeesRouteWithChildren = AppEmployeesRoute._addFileChildren(
 )
 
 interface AppRouteChildren {
+  AppActivityLogRoute: typeof AppActivityLogRoute
   AppAdvanceSalaryRoute: typeof AppAdvanceSalaryRoute
   AppAnnouncementsRoute: typeof AppAnnouncementsRoute
   AppAssetsRoute: typeof AppAssetsRouteWithChildren
@@ -1116,6 +1136,7 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppActivityLogRoute: AppActivityLogRoute,
   AppAdvanceSalaryRoute: AppAdvanceSalaryRoute,
   AppAnnouncementsRoute: AppAnnouncementsRoute,
   AppAssetsRoute: AppAssetsRouteWithChildren,

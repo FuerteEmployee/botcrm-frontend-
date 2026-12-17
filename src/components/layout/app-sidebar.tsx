@@ -25,6 +25,7 @@ import {
   Fingerprint,
   ScanFace,
   Search,
+  ShieldCheck,
 } from "lucide-react";
 import { useState, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -81,6 +82,7 @@ const NAV: NavItem[] = [
   { to: "/expenses", label: "Expense Management", icon: Receipt, featureKey: "expenses" },
   { to: "/users", label: "Users", icon: UserCog, adminOnly: true },
   { to: "/billing", label: "Plan & Billing", icon: CreditCard, adminOnly: true },
+  { to: "/activity-log", label: "Activity Log", icon: ShieldCheck, adminOnly: true },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 

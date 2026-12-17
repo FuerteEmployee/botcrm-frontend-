@@ -4,6 +4,7 @@ import { Device } from "@capacitor/device";
 import { Geolocation } from "@capacitor/geolocation";
 import { apiClient, setNetworkErrorReporter } from "./api-client";
 import { getSession } from "./auth";
+import { getInstallId } from "./client-identity";
 
 // Reports which build each employee is actually running, what permissions they
 // granted, and the errors they were shown — so the team can fix what users hit
@@ -16,7 +17,6 @@ import { getSession } from "./auth";
 // being guessed as denied — an admin chasing a permission the APK never asked
 // for is worse than an admin seeing a blank.
 
-const INSTALL_ID_KEY = "bot_install_id";
 const REPORT_THROTTLE_MS = 10 * 60 * 1000;
 
 type PermissionState =
@@ -58,29 +58,8 @@ export interface ClientInfo {
   trackingSetupComplete?: boolean;
 }
 
-/**
- * Stable per-install id. Deliberately app-generated rather than a hardware id:
- * reading a real device identifier needs privileged permissions on modern
- * Android and isn't necessary to answer "which install is on which build".
- * A reinstall or cleared storage mints a new one, which correctly reads as a
- * new install.
- */
-export function getInstallId(): string {
-  try {
-    const existing = window.localStorage.getItem(INSTALL_ID_KEY);
-    if (existing) return existing;
-    const fresh =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `inst-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    window.localStorage.setItem(INSTALL_ID_KEY, fresh);
-    return fresh;
-  } catch {
-    // Private mode / storage disabled — a per-tab id still lets errors be
-    // grouped within this session even though it won't persist.
-    return `ephemeral-${Math.random().toString(36).slice(2, 10)}`;
-  }
-}
+// The install id lives in client-identity (api-client needs it too).
+export { getInstallId };
 
 async function readLocationPermissions(): Promise<{
   location: PermissionState;

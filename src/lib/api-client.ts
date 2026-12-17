@@ -2,6 +2,7 @@ import axios from "axios";
 import { toast } from "sonner";
 import { getSession, clearSession } from "./auth";
 import { switchToLegacyUi, isSwitchingToLegacy } from "./legacy-switch";
+import { clientHeaders } from "./client-identity";
 
 declare module "axios" {
   interface AxiosRequestConfig {
@@ -46,6 +47,8 @@ apiClient.interceptors.request.use(
     if (session?.token) {
       config.headers.Authorization = `Bearer ${session.token}`;
     }
+    // Which device this is, for the activity log (lib/client-identity.ts).
+    for (const [k, v] of Object.entries(clientHeaders())) config.headers[k] = v;
 
     // A FormData body has to set its own Content-Type.
     //
