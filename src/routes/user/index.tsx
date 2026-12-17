@@ -532,6 +532,12 @@ function UserDashboard() {
   // Custom camera scanner variables
   const [scanType, setScanType] = useState<"punch-in" | "punch-out" | null>(null);
   const [isScanning, setIsScanning] = useState(false);
+  // True only once the camera is actually showing a picture. `isScanning`
+  // goes true the moment we ASK for the camera, so a quick tap on Take Photo
+  // used to grab an empty video and send a black selfie (seen on production,
+  // Dec 2026). The button stays disabled until this is true.
+  const [cameraReady, setCameraReady] = useState(false);
+  const cameraReadyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [capturedSelfie, setCapturedSelfie] = useState<string | null>(null);
   const [scanLoading, setScanLoading] = useState(false);
   const [scanResult, setScanResult] = useState<{ type: "punch-in" | "punch-out"; workHoursLabel?: string; timeLabel?: string } | null>(null);
@@ -1078,6 +1084,7 @@ function UserDashboard() {
   // Camera helpers for identity scanner modal
   const startScannerCamera = async () => {
     setCapturedSelfie(null);
+    setCameraReady(false);
     setIsScanning(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
@@ -1086,6 +1093,9 @@ function UserDashboard() {
       setTimeout(() => {
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
+          // Also start watching here, not only on the video's "playing"
+          // event: some phone WebViews never fire it.
+          handleVideoPlaying();
         }
       }, 50);
 
@@ -1102,7 +1112,54 @@ function UserDashboard() {
       stream.getTracks().forEach((track) => track.stop());
       videoRef.current.srcObject = null;
     }
+    if (cameraReadyTimer.current) clearTimeout(cameraReadyTimer.current);
+    cameraReadyTimer.current = null;
+    setCameraReady(false);
     setIsScanning(false);
+  };
+
+  // The video element says it is playing; give the front camera a moment to
+  // set its exposure (its first frames are often black) and make sure frames
+  // with a real size have arrived before allowing Take Photo.
+  const handleVideoPlaying = () => {
+    if (cameraReadyTimer.current) clearTimeout(cameraReadyTimer.current);
+    const check = (triesLeft: number) => {
+      const v = videoRef.current;
+      if (!v || !v.srcObject) return;
+      if (v.videoWidth > 0 && v.videoHeight > 0 && v.readyState >= 2) {
+        setCameraReady(true);
+        cameraReadyTimer.current = null;
+      } else if (triesLeft > 0) {
+        cameraReadyTimer.current = setTimeout(() => check(triesLeft - 1), 200);
+      } else {
+        // Never lock anyone out of punching: after ~6 s allow the tap anyway.
+        // A blank picture is still refused below and by the server.
+        setCameraReady(true);
+        cameraReadyTimer.current = null;
+      }
+    };
+    cameraReadyTimer.current = setTimeout(() => check(28), 500);
+  };
+
+  // A photo taken before the camera shows anything is pure black. Sample the
+  // pixels: a real photo, even in a dark room, has some brightness somewhere.
+  // Same rule as the server (backend utils/blank_photo.js): blank when fewer
+  // than 1% of pixels are brighter than near-black, so a picture the server
+  // would refuse is caught here, before it is sent.
+  const looksBlank = (ctx: CanvasRenderingContext2D, w: number, h: number) => {
+    try {
+      const data = ctx.getImageData(0, 0, w, h).data;
+      let lit = 0;
+      let seen = 0;
+      for (let i = 0; i < data.length; i += 4 * 7) {
+        const y = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        if (y > 16) lit++;
+        seen++;
+      }
+      return seen > 0 && lit / seen < 0.01;
+    } catch {
+      return false;
+    }
   };
 
   /**
@@ -1295,6 +1352,8 @@ function UserDashboard() {
   };
 
   const captureScannerPhoto = async () => {
+    // Never take a photo from a camera that is not showing a picture yet.
+    if (!cameraReady || !videoRef.current || !videoRef.current.videoWidth) return;
     if (videoRef.current) {
       // The punch selfie exists to verify identity, not for print-quality
       // detail -- the native camera resolution (often 1080p+ on the front
@@ -1318,6 +1377,11 @@ function UserDashboard() {
         ctx.translate(canvas.width, 0);
         ctx.scale(-1, 1);
         ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
+        if (looksBlank(ctx, canvas.width, canvas.height)) {
+          // Camera still waking up: keep it running and let them tap again.
+          toast.error("The camera is still starting. Wait a moment and tap Take Photo again.");
+          return;
+        }
         // 0.6 rather than the browser default (~0.92): a selfie compresses
         // exceptionally well at this quality since it's mostly smooth
         // skin/background tones, not fine detail -- this is where most of the
@@ -3413,6 +3477,8 @@ function UserDashboard() {
                   ref={videoRef}
                   autoPlay
                   playsInline
+                  muted
+                  onPlaying={handleVideoPlaying}
                   className={`w-full h-full object-cover scale-x-[-1] ${capturedSelfie ? "hidden" : "block"}`}
                 />
 
@@ -3467,13 +3533,17 @@ function UserDashboard() {
                 {!capturedSelfie ? (
                   <Button
                     onClick={captureScannerPhoto}
-                    disabled={!isScanning}
-                    className="w-full h-14 bg-gradient-to-r from-[#501537] to-[#7B2453] hover:from-[#6B1C4B] hover:to-[#912D64] text-white font-bold rounded-xl shadow-xs border-none flex items-center justify-center gap-2 cursor-pointer transition-all text-[16px]"
+                    disabled={!isScanning || !cameraReady}
+                    className="w-full h-14 bg-gradient-to-r from-[#501537] to-[#7B2453] hover:from-[#6B1C4B] hover:to-[#912D64] text-white font-bold rounded-xl shadow-xs border-none flex items-center justify-center gap-2 cursor-pointer transition-all text-[16px] disabled:opacity-60 disabled:cursor-wait"
                   >
-                    <Camera className="h-5 w-5" />
-                    {/* Disabled until the camera is live, so say why rather
-                        than showing a dead button. */}
-                    <span>{isScanning ? "Take Photo" : "Starting camera…"}</span>
+                    {/* Disabled until the camera shows a picture, so say why
+                        rather than showing a dead button. */}
+                    {isScanning && cameraReady ? (
+                      <Camera className="h-5 w-5" />
+                    ) : (
+                      <RefreshCw className="h-5 w-5 animate-spin" />
+                    )}
+                    <span>{isScanning && cameraReady ? "Take Photo" : "Starting camera…"}</span>
                   </Button>
                 ) : scanResult ? (
                   <div className="text-[14px] font-bold text-emerald-600 flex items-center justify-center gap-1.5 py-2">

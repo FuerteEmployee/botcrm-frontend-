@@ -26,6 +26,7 @@ export type AttendanceStatus =
 export function statusLabel(status?: string | null): string {
   if (!status) return "—";
   if (status === "needs_review") return "Needs review";
+  if (status === "wfh") return "WFH"; // `capitalize` would show "Wfh"
   return status;
 }
 

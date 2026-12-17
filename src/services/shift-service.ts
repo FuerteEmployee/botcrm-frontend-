@@ -46,6 +46,8 @@ export interface Shift {
   countOvertime?: boolean;
   /** Count time after the end time (from the start to the real punch-out); Late unchanged. */
   countAfterEnd?: boolean;
+  /** Extra days paid for working a weekly off or holiday; absent = 1 (2 days in total). */
+  offDayWorkExtra?: number;
   lunch?: ShiftLunch;
   /** Every employee on it (primary or one of several), active or not. */
   employees?: number;

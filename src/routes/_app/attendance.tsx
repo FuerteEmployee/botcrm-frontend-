@@ -316,8 +316,10 @@ function Pagination({
  * punch-out, and an admin reviewing a day with no distance on it needs to know
  * that was intended rather than a tracking failure.
  */
-function WfhMark({ record, size = "sm" }: { record: { isWFH?: boolean }; size?: "sm" | "md" }) {
-  if (!record?.isWFH) return null;
+function WfhMark({ record, size = "sm", statusSaysWfh = false }: { record: { isWFH?: boolean }; size?: "sm" | "md"; statusSaysWfh?: boolean }) {
+  // The status badge already reads "WFH" on a full remote day; a second chip
+  // beside it said the same thing twice (owner, 17 Dec 2026).
+  if (!record?.isWFH || statusSaysWfh) return null;
   return (
     <Badge
       variant="outline"
@@ -1259,7 +1261,7 @@ function AttendancePage() {
                         {lateLabel(t)}
                       </Badge>
                     )}
-                    <WfhMark record={t} />
+                    <WfhMark record={t} statusSaysWfh={getDisplayStatus(t) !== "on-duty" && t.status === "wfh"} />
                     {!isVirtualAbsent(t) && (() => {
                       const { icon: SourceIcon, label } = getSourceMeta(t);
                       return (
@@ -1481,7 +1483,7 @@ function AttendancePage() {
                           {lateLabel(t)}
                         </Badge>
                       )}
-                    <WfhMark record={t} />
+                    <WfhMark record={t} statusSaysWfh={getDisplayStatus(t) !== "on-duty" && t.status === "wfh"} />
                       {!isVirtualAbsent(t) && (() => {
                         const { icon: SourceIcon, label } = getSourceMeta(t);
                         return (
@@ -2023,7 +2025,7 @@ function AttendancePage() {
                     >
                       {getDisplayStatus(detailRecord) === "on-duty" ? "On Duty" : statusLabel(detailRecord.status)}
                     </Badge>
-                    <WfhMark record={detailRecord} size="md" />
+                    <WfhMark record={detailRecord} size="md" statusSaysWfh={getDisplayStatus(detailRecord) !== "on-duty" && detailRecord.status === "wfh"} />
                     {(() => {
                       const { icon: SourceIcon, label } = getSourceMeta(detailRecord);
                       return (
