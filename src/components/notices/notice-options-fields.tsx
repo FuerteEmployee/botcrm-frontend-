@@ -1,13 +1,14 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BellRing, Check, CheckCheck, Lock, Plus, RefreshCw, Search, Trash2, Users, X } from "lucide-react";
+import { BellRing, Check, CheckCheck, Clock, Lock, Plus, RefreshCw, Search, Trash2, UserCheck, Users, X } from "lucide-react";
 import { apiClient } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
-import type {
-  AnnouncementInput,
-  AudienceMode,
-  QuestionKind,
+import {
+  doneWord,
+  type AnnouncementInput,
+  type AudienceMode,
+  type QuestionKind,
 } from "@/services/announcement-service";
 import { personInAudience, QUESTION_LABEL, type AudiencePerson } from "./notice-utils";
 
@@ -308,6 +309,93 @@ export function NoticeQuestionFields({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+const DAY_MS = 864e5;
+const UNTIL_PRESETS: { label: string; days: number }[] = [
+  { label: "1 day", days: 1 },
+  { label: "1 week", days: 7 },
+  { label: "1 month", days: 30 },
+];
+
+/** "How long it shows": a "show until" time and "close when everyone has done it". */
+export function NoticeLifetimeFields({
+  form,
+  setForm,
+}: {
+  form: AnnouncementInput;
+  setForm: (f: AnnouncementInput) => void;
+}) {
+  // Presets end at 11:59 pm on that day, so "1 day" means "until tomorrow night".
+  const endOfDayIn = (days: number) => {
+    const d = new Date(Date.now() + days * DAY_MS);
+    d.setHours(23, 59, 0, 0);
+    return d.toISOString();
+  };
+  const word = doneWord(form);
+  return (
+    <div className="space-y-2">
+      <p className={labelCls}>How long employees see it</p>
+      <div className="space-y-1.5 rounded-2xl border border-border/50 p-3">
+        <label htmlFor="notice-until" className="flex items-center gap-1.5 text-[13px] font-bold text-foreground">
+          <Clock className="h-3.5 w-3.5 text-primary" /> Show until
+        </label>
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => setForm({ ...form, showUntil: null })}
+            className={cn(
+              "h-10 px-3 rounded-xl border text-[12px] font-bold transition-colors",
+              !form.showUntil ? "border-primary bg-primary text-primary-foreground" : "border-border/60 hover:bg-muted/40 text-muted-foreground",
+            )}
+          >
+            Until I switch it off
+          </button>
+          {UNTIL_PRESETS.map((p) => (
+            <button
+              key={p.days}
+              type="button"
+              onClick={() => setForm({ ...form, showUntil: endOfDayIn(p.days) })}
+              className="h-10 px-3 rounded-xl border border-border/60 hover:bg-muted/40 text-muted-foreground text-[12px] font-bold"
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
+          <Input
+            id="notice-until"
+            type="datetime-local"
+            value={toLocalInput(form.showUntil)}
+            onChange={(e) => setForm({ ...form, showUntil: e.target.value ? new Date(e.target.value).toISOString() : null })}
+            className={inputCls}
+          />
+          {form.showUntil && (
+            <button
+              type="button"
+              aria-label="No end time"
+              onClick={() => setForm({ ...form, showUntil: null })}
+              className="h-11 w-11 shrink-0 rounded-xl border border-border/50 flex items-center justify-center text-muted-foreground"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+        <p className="text-[12px] text-muted-foreground">
+          {form.showUntil
+            ? "After this time it disappears from the app (board, bell and popup). You still see it here with its results."
+            : "It stays on the employees' board until you switch it off."}
+        </p>
+      </div>
+      <Tick
+        on={form.closeWhenAllDone}
+        onClick={() => setForm({ ...form, closeWhenAllDone: !form.closeWhenAllDone })}
+        icon={UserCheck}
+        title={`Close when everyone has ${word}`}
+        text={`It closes by itself once every employee it is for has ${word}. People who join later will not get it.`}
+      />
     </div>
   );
 }

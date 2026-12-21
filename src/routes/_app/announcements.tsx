@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
-import { Megaphone, Pin, PinOff, Trash2, Search, Info, AlertTriangle, CalendarDays, Filter, BarChart3, BellRing, CheckCheck, HelpCircle, Users } from "lucide-react";
+import { Megaphone, Pin, PinOff, Trash2, Search, Info, AlertTriangle, CalendarDays, Filter, BarChart3, BellRing, CheckCheck, HelpCircle, Users, Eye, EyeOff, Clock, UserCheck } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { PageHeader } from "@/components/shared/page-header";
 import { Textarea } from "@/components/ui/textarea";
@@ -25,11 +25,11 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import {
   useAnnouncementService, type Announcement, type AnnouncementInput,
-  ANNOUNCEMENT_TITLE_MAX, ANNOUNCEMENT_CONTENT_MAX, hasQuestion,
+  ANNOUNCEMENT_TITLE_MAX, ANNOUNCEMENT_CONTENT_MAX, hasQuestion, doneWord,
 } from "@/services/announcement-service";
-import { NoticeAudienceFields, NoticeDisplayFields, NoticeQuestionFields } from "@/components/notices/notice-options-fields";
+import { NoticeAudienceFields, NoticeDisplayFields, NoticeLifetimeFields, NoticeQuestionFields } from "@/components/notices/notice-options-fields";
 import { NoticeResultsDialog } from "@/components/notices/notice-results-dialog";
-import { audienceText, QUESTION_BADGE } from "@/components/notices/notice-utils";
+import { audienceText, fmtWhen, QUESTION_BADGE } from "@/components/notices/notice-utils";
 import { SkeletonLoader } from "@/components/shared/skeleton-loader";
 import { useLayoutSettings } from "@/hooks/use-layout-settings";
 import { GridCard } from "@/components/shared/grid-card";
@@ -52,8 +52,22 @@ const EMPTY_FORM: AnnouncementInput = {
   display: { popup: false, markAsRead: false },
   question: { kind: "none", prompt: "", options: [], min: null, max: null, unit: "", allowChange: true },
   closesAt: null,
+  showUntil: null,
+  closeWhenAllDone: false,
   audience: { mode: "all", ids: [] },
 };
+
+type StatusFilter = "all" | "showing" | "closed";
+const isLive = (a: Announcement) => a.state?.live !== false;
+
+/** Why a closed notice is closed, in words. */
+function closedText(a: Announcement): string {
+  const s = a.state;
+  if (!s || s.live) return "";
+  if (s.reason === "timer") return `Time ended ${fmtWhen(s.at)}`;
+  if (s.reason === "all_done") return `Closed: everyone has ${doneWord({ question: a.question ?? { kind: "none" }, display: { popup: !!a.display?.popup, markAsRead: !!a.display?.markAsRead } })}`;
+  return "Switched off";
+}
 
 // A notice's own settings as the form edits them.
 function formFrom(a: Announcement): AnnouncementInput {
@@ -68,6 +82,8 @@ function formFrom(a: Announcement): AnnouncementInput {
       ? { kind: q.kind, prompt: q.prompt || "", options: q.options ? [...q.options] : [], min: q.min ?? null, max: q.max ?? null, unit: q.unit || "", allowChange: q.allowChange !== false }
       : EMPTY_FORM.question,
     closesAt: a.closesAt || null,
+    showUntil: a.showUntil || null,
+    closeWhenAllDone: !!a.closeWhenAllDone,
     audience: { mode: a.audience?.mode || "all", ids: a.audience?.ids ? [...a.audience.ids] : [] },
   };
 }
@@ -94,8 +110,8 @@ function AnnouncementsPage() {
   const [hasMounted, setHasMounted] = useState(false);
   const {
     announcements, isLoading, isError, error, refetch, isFetching,
-    createAnnouncement, updateAnnouncement, deleteAnnouncement, togglePin,
-    isSaving, isDeleting, pinningId,
+    createAnnouncement, updateAnnouncement, deleteAnnouncement, togglePin, setActive,
+    isSaving, isDeleting, pinningId, activatingId,
   } = useAnnouncementService();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Announcement | null>(null);
@@ -103,6 +119,7 @@ function AnnouncementsPage() {
   const [resultsId, setResultsId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [filterType, setFilterType] = useState<"all" | Announcement["type"]>("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const { defaultLayout, updateDefaultLayout } = useLayoutSettings();
   const [view, setView] = useState<"grid" | "list">(defaultLayout);
   const { can } = usePermission();
@@ -123,10 +140,18 @@ function AnnouncementsPage() {
   if (!hasMounted) return null;
 
   const needle = search.trim().toLowerCase();
-  const filtered = announcements
+  // Type and search first; the status chips count within that, so a chip's
+  // number is exactly the rows it shows.
+  const matching = announcements
     .filter(a => filterType === "all" || a.type === filterType)
     .filter(a => !needle || (a.title || "").toLowerCase().includes(needle) || (a.content || "").toLowerCase().includes(needle));
-  const hasFilters = !!needle || filterType !== "all";
+  const statusCount: Record<StatusFilter, number> = {
+    all: matching.length,
+    showing: matching.filter(isLive).length,
+    closed: matching.filter((a) => !isLive(a)).length,
+  };
+  const filtered = matching.filter((a) => statusFilter === "all" || (statusFilter === "showing" ? isLive(a) : !isLive(a)));
+  const hasFilters = !!needle || filterType !== "all" || statusFilter !== "all";
   const loadFailed = isError && announcements.length === 0;
 
   const openCreate = () => { setEditing(null); setForm(EMPTY_FORM); setOpen(true); };
@@ -188,6 +213,11 @@ function AnnouncementsPage() {
     togglePin(a._id).catch(() => { /* the service shows the reason */ });
   };
 
+  const switchActive = (a: Announcement) => {
+    if (activatingId) return;
+    setActive({ id: a._id, active: !isLive(a) }).catch(() => { /* the service shows the reason */ });
+  };
+
   // 40px buttons (the shared GridCard ones are 36px).
   const rowActions = (a: Announcement) => (
     <div className="flex items-center gap-1.5">
@@ -199,6 +229,17 @@ function AnnouncementsPage() {
         onClick={() => setResultsId(a._id)}
         className="h-10 w-10 border border-primary/20 text-primary bg-primary/5"
       />
+      {canEdit && (
+        <ActionButton
+          variant="ghost"
+          icon={isLive(a) ? EyeOff : Eye}
+          tooltip={isLive(a) ? "Hide from employees" : "Show to employees again"}
+          aria-label={isLive(a) ? `Hide ${a.title} from employees` : `Show ${a.title} to employees again`}
+          loading={activatingId === a._id}
+          onClick={() => switchActive(a)}
+          className={cn("h-10 w-10 border", isLive(a) ? "border-border/60 text-muted-foreground bg-muted/30" : "border-emerald-500/30 text-emerald-700 bg-emerald-500/10")}
+        />
+      )}
       {canEdit && (
         <ActionButton
           variant="ghost"
@@ -223,9 +264,24 @@ function AnnouncementsPage() {
   const extras = (a: Announcement) => {
     const s = a.stats;
     const question = hasQuestion(a);
+    const live = isLive(a);
     return (
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-1.5 flex-wrap">
+          {live ? (
+            <Badge variant="outline" className="text-[11px] font-bold px-2 py-0.5 border-transparent bg-emerald-500/10 text-emerald-700 gap-1">
+              <Eye className="h-3 w-3" /> {a.showUntil ? `Showing until ${fmtWhen(a.showUntil)}` : "Showing"}
+            </Badge>
+          ) : (
+            <Badge variant="outline" className="text-[11px] font-bold px-2 py-0.5 border-transparent bg-muted text-muted-foreground gap-1">
+              <EyeOff className="h-3 w-3" /> {closedText(a)}
+            </Badge>
+          )}
+          {live && a.closeWhenAllDone && (
+            <Badge variant="outline" className="text-[11px] font-bold px-2 py-0.5 border-transparent bg-sky-500/10 text-sky-700 gap-1">
+              <UserCheck className="h-3 w-3" /> Closes when all done{s?.done !== undefined ? ` (${s.done}/${s.audience})` : ""}
+            </Badge>
+          )}
           {a.display?.popup && (
             <Badge variant="outline" className="text-[11px] font-bold px-2 py-0.5 border-transparent bg-violet-500/10 text-violet-700 gap-1"><BellRing className="h-3 w-3" /> Popup</Badge>
           )}
@@ -275,11 +331,23 @@ function AnnouncementsPage() {
         <>
           {/* Filters Bar */}
           <div className="flex flex-col md:flex-row items-center justify-between gap-3 py-1">
-            <div className="flex flex-row items-center gap-3 w-full md:w-auto">
+            <div className="flex flex-row flex-wrap items-center gap-3 w-full md:w-auto md:flex-nowrap">
               <ViewToggle view={view} onViewChange={updateDefaultLayout} />
 
+              <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)}>
+                <SelectTrigger aria-label="Filter by showing or closed" className="h-11 flex-1 min-w-[150px] md:flex-none md:w-[190px] border border-primary/20 bg-primary/5 text-primary hover:bg-primary/10 rounded-xl text-[13px] font-medium transition-all gap-2 px-3 shadow-none">
+                  <Clock className="h-3.5 w-3.5" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="rounded-xl border-border/60">
+                  <SelectItem value="all">All notices ({statusCount.all})</SelectItem>
+                  <SelectItem value="showing">Showing ({statusCount.showing})</SelectItem>
+                  <SelectItem value="closed">Closed ({statusCount.closed})</SelectItem>
+                </SelectContent>
+              </Select>
+
               <Select value={filterType} onValueChange={(v) => setFilterType(v as "all" | Announcement["type"])}>
-                <SelectTrigger aria-label="Filter by type" className="h-11 w-full md:w-[180px] border border-primary/20 bg-primary/5 text-primary hover:bg-primary/10 rounded-xl text-[13px] font-medium transition-all gap-2 px-3 shadow-none">
+                <SelectTrigger aria-label="Filter by type" className="h-11 flex-1 min-w-[150px] md:flex-none md:w-[180px] border border-primary/20 bg-primary/5 text-primary hover:bg-primary/10 rounded-xl text-[13px] font-medium transition-all gap-2 px-3 shadow-none">
                   <Filter className="h-3.5 w-3.5" />
                   <SelectValue placeholder="Filter by Category" />
                 </SelectTrigger>
@@ -320,7 +388,7 @@ function AnnouncementsPage() {
                   <p className="text-[15px] font-bold text-foreground">No notices match</p>
                   <p className="text-[13px] text-muted-foreground mt-1">Try another word, or show all categories.</p>
                   {hasFilters && (
-                    <Button variant="outline" className="mt-5 h-11 rounded-xl" onClick={() => { setSearch(""); setFilterType("all"); }}>
+                    <Button variant="outline" className="mt-5 h-11 rounded-xl" onClick={() => { setSearch(""); setFilterType("all"); setStatusFilter("all"); }}>
                       Clear search and filters
                     </Button>
                   )}
@@ -476,6 +544,7 @@ function AnnouncementsPage() {
                 <NoticeDisplayFields form={form} setForm={setForm} />
                 <NoticeQuestionFields form={form} setForm={setForm} answered={editing?.stats?.answered ?? 0} />
                 <NoticeAudienceFields form={form} setForm={setForm} />
+                <NoticeLifetimeFields form={form} setForm={setForm} />
 
                 <button
                   type="button"
