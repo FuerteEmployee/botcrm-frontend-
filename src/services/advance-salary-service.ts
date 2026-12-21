@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "@/lib/api-client";
 import { toast } from "sonner";
 import { requestErrorMessage } from "./request-error";
+import { isMasked, MASKED_MONEY } from "@/lib/format";
 
 export interface AdvanceSalaryRequest {
   _id: string;
@@ -48,6 +49,8 @@ export const ADVANCE_MAX_AMOUNT = 10_000_000;
 
 /** A request saved before the cap existed. It can only be rejected. */
 export function isOverAdvanceCap(amount: number): boolean {
+  // Hidden from this sub-admin: not known to be over anything.
+  if (isMasked(amount)) return false;
   return !(amount <= ADVANCE_MAX_AMOUNT);
 }
 
@@ -59,6 +62,7 @@ export const ADVANCE_REMARK_MAX = 300;
  * which in full is a 60-digit number that pushes the row off the screen.
  */
 export function formatAdvanceAmount(amount: number): string {
+  if (isMasked(amount)) return MASKED_MONEY;
   if (isOverAdvanceCap(amount)) return `Over ₹${ADVANCE_MAX_AMOUNT.toLocaleString("en-IN")}`;
   return `₹${(Number(amount) || 0).toLocaleString("en-IN")}`;
 }

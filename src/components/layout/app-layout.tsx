@@ -7,9 +7,11 @@ import { SubscriptionGate } from "./subscription-gate";
 import { useAuth } from "@/hooks/use-auth";
 import { useFeatureToggles, featureKeyForPath } from "@/hooks/use-feature-toggles";
 import { toast } from "sonner";
+import { useActivityConfig } from "@/services/activity-service";
+import { startAdminLocation, stopAdminLocation } from "@/lib/client-identity";
 
 // Pages a sub-admin may never reach regardless of their permission map.
-const ADMIN_ONLY_PAGES = new Set(["users"]);
+const ADMIN_ONLY_PAGES = new Set(["users", "activity-log"]);
 
 export function AppLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -21,6 +23,16 @@ export function AppLayout() {
   useEffect(() => {
     setIsMounted(true);
   }, []);
+
+  // When the company owner asked for it (Activity log page), this device's
+  // location goes with each change made in the panel.
+  const isPanel = session?.role === "admin" || session?.role === "subadmin";
+  const { data: activityConfig } = useActivityConfig(isMounted && isAuthenticated && isPanel);
+  useEffect(() => {
+    if (activityConfig?.askLocation) startAdminLocation();
+    else stopAdminLocation();
+    return () => stopAdminLocation();
+  }, [activityConfig?.askLocation]);
 
   useEffect(() => {
     if (!isMounted) return;

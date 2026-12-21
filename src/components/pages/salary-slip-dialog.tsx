@@ -7,7 +7,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { formatINRFull } from "@/lib/format";
+import { formatINRFull, isMasked, MASKED_MONEY } from "@/lib/format";
 import { getSession } from "@/lib/auth";
 import { isNativeApp } from "@/lib/geolocation";
 import type { SalaryRecord } from "@/services/salary-service";
@@ -20,7 +20,9 @@ export function monthLabel(month?: number, year?: number): string {
 }
 
 /** ₹ with Indian grouping and at most 2 decimals (the engine keeps paise). */
-export function money(amount?: number | null): string {
+export function money(amount?: number | string | null): string {
+  // Starred out by the server for a sub-admin kept from pay amounts.
+  if (isMasked(amount)) return MASKED_MONEY;
   return formatINRFull(Math.round((Number(amount) || 0) * 100) / 100);
 }
 
@@ -52,6 +54,8 @@ export function salaryBasis(r: SalaryRecord): string {
 /** Pay earned before deductions. Older rows may lack grossSalary. */
 export function earnedOf(r: SalaryRecord): number {
   if (typeof r.grossSalary === "number") return r.grossSalary;
+  // Hidden from this sub-admin: keep the stars rather than adding them up.
+  if (isMasked(r.grossSalary) || isMasked(r.totalSalary)) return r.totalSalary as number;
   return (r.totalSalary || 0) + (r.deductions || 0);
 }
 

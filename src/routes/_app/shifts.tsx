@@ -73,7 +73,7 @@ const toMins = (hhmm: string): number => {
  */
 function shiftSummary(f: {
   startTime: string; endTime: string; is24Hours: boolean; workDays: string[];
-  halfDayLatePunchInMin: number; halfDayEarlyPunchOutMin: number; fullDayMins?: number | null; halfDayMinHours?: number; halfDayLateAfterMin?: number; flexibleHours?: boolean; countOvertime?: boolean; countAfterEnd?: boolean;
+  halfDayLatePunchInMin: number; halfDayEarlyPunchOutMin: number; fullDayMins?: number | null; halfDayMinHours?: number; halfDayLateAfterMin?: number; flexibleHours?: boolean; countOvertime?: boolean; countAfterEnd?: boolean; offDayWorkExtra?: number;
   lunch: { mode: LunchMode; startTime?: string | null; endTime?: string | null; durationMins?: number | null; minMins?: number | null; maxMins?: number | null };
 }, company: CompanyRules): { text: string; tone: string }[] {
   const start = toMins(f.startTime);
@@ -122,6 +122,10 @@ function shiftSummary(f: {
   } else if (flex) {
     lines.push({ tone: "bg-warning", text: `Overtime is paid on this shift under the company rule, and on a flexible shift time after ${to12hLabel(f.endTime)} counts towards it. Switch off "Pay overtime" below if long days only make up the hours.` });
   }
+  if (!flex && Number(f.halfDayLateAfterMin) > 0) {
+    lines.push({ tone: "bg-warning", text: `Punching in at ${to12hLabel(addMinsHHMM(f.startTime, Number(f.halfDayLateAfterMin) + 1))} or later makes the day a Half Day, however many hours follow.` });
+  }
+  lines.push({ tone: "bg-muted-foreground/50", text: offDayPayText(f.offDayWorkExtra) });
 
   const L = f.lunch;
   let lunchMins = 0;
@@ -260,6 +264,25 @@ function to12hLabel(hhmm: string): string {
   const h = Number(m[1]);
   const period = h >= 12 ? "PM" : "AM";
   return `${h % 12 || 12}:${m[2]} ${period}`;
+}
+
+/** "09:30" + 6 -> "09:36" (wraps past midnight). */
+function addMinsHHMM(hhmm: string, mins: number): string {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm || "");
+  if (!m) return hhmm || "";
+  const t = (((Number(m[1]) * 60 + Number(m[2]) + mins) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+}
+
+/** Extra days paid for working a weekly off or holiday (backend utils/off_day_pay.js). */
+const OFF_DAY_EXTRA_OPTIONS = [0, 0.5, 1, 1.5, 2, 2.5, 3];
+function fmtDays(n: number): string {
+  return `${n} day${n === 1 ? "" : "s"}`;
+}
+function offDayPayText(extra?: number): string {
+  const x = typeof extra === "number" ? extra : 1;
+  if (x === 0) return "Working on a weekly off or holiday pays nothing extra: the day pays 1 day, the same as staying at home.";
+  return `Working on a weekly off or holiday pays ${fmtDays(1 + x)} in total: the paid day off plus ${x}× for the day worked (half of the extra for a half day).`;
 }
 
 const MAX_SHIFT_NAME = 60;
@@ -461,7 +484,7 @@ function ShiftsPage() {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<BackendShift | null>(null);
   const [globalWorkDays, setGlobalWorkDays] = useState<string[]>(["M", "T", "W", "Th", "F", "Sa"]);
-  const [form, setForm] = useState({ name: "", startTime: "09:00", endTime: "18:00", workDays: ["M", "T", "W", "Th", "F", "Sa"], is24Hours: false, halfDayLatePunchInMin: 0, halfDayEarlyPunchOutMin: 0, fullDayMins: null as number | null, halfDayMinHours: 0, halfDayLateAfterMin: 0, flexibleHours: false, countOvertime: true, countAfterEnd: false, lunch: { mode: "fixed_window" as LunchMode, startTime: "13:00", endTime: "14:00", durationMins: 60, minMins: 30 as number | null, maxMins: 90 as number | null } });
+  const [form, setForm] = useState({ name: "", startTime: "09:00", endTime: "18:00", workDays: ["M", "T", "W", "Th", "F", "Sa"], is24Hours: false, halfDayLatePunchInMin: 0, halfDayEarlyPunchOutMin: 0, fullDayMins: null as number | null, halfDayMinHours: 0, halfDayLateAfterMin: 0, flexibleHours: false, countOvertime: true, countAfterEnd: false, offDayWorkExtra: 1, lunch: { mode: "fixed_window" as LunchMode, startTime: "13:00", endTime: "14:00", durationMins: 60, minMins: 30 as number | null, maxMins: 90 as number | null } });
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const { defaultLayout, updateDefaultLayout } = useLayoutSettings();
@@ -589,7 +612,7 @@ function ShiftsPage() {
   const openAdd = () => {
     setEditing(null);
     setFollowsCompanyDays(false);
-    setForm({ name: "", startTime: "09:00", endTime: "18:00", workDays: globalWorkDays, is24Hours: false, halfDayLatePunchInMin: 0, halfDayEarlyPunchOutMin: 0, fullDayMins: null as number | null, halfDayMinHours: 0, halfDayLateAfterMin: 0, flexibleHours: false, countOvertime: true, countAfterEnd: false, lunch: { mode: "fixed_window" as LunchMode, startTime: "13:00", endTime: "14:00", durationMins: 60, minMins: 30 as number | null, maxMins: 90 as number | null } });
+    setForm({ name: "", startTime: "09:00", endTime: "18:00", workDays: globalWorkDays, is24Hours: false, halfDayLatePunchInMin: 0, halfDayEarlyPunchOutMin: 0, fullDayMins: null as number | null, halfDayMinHours: 0, halfDayLateAfterMin: 0, flexibleHours: false, countOvertime: true, countAfterEnd: false, offDayWorkExtra: 1, lunch: { mode: "fixed_window" as LunchMode, startTime: "13:00", endTime: "14:00", durationMins: 60, minMins: 30 as number | null, maxMins: 90 as number | null } });
     setOpen(true);
   };
 
@@ -613,6 +636,7 @@ function ShiftsPage() {
       flexibleHours: s.flexibleHours === true,
       countOvertime: s.countOvertime !== false,
       countAfterEnd: s.countAfterEnd === true,
+      offDayWorkExtra: typeof s.offDayWorkExtra === "number" ? s.offDayWorkExtra : 1,
       lunch: {
         mode: initialMode,
         // Defaults for the inputs the SAVED mode does not use, so switching
@@ -1283,6 +1307,21 @@ function ShiftsPage() {
               />
             </div>
 
+            {/* Extra pay for a worked weekly off / holiday (Shift.offDayWorkExtra). */}
+            <div className="space-y-1">
+              <FormSelect
+                label="Working on a weekly off (Sunday) or holiday pays"
+                value={String(form.offDayWorkExtra ?? 1)}
+                onValueChange={(v) => setForm(prev => ({ ...prev, offDayWorkExtra: Number(v) }))}
+                options={OFF_DAY_EXTRA_OPTIONS.map((x) => ({
+                  value: String(x),
+                  label: x === 0 ? "Nothing extra (1 day in total)" : `${x}× extra (${fmtDays(1 + x)} in total)`,
+                }))}
+                containerClassName="space-y-1"
+              />
+              <p className="text-[11px] text-muted-foreground leading-relaxed">{offDayPayText(form.offDayWorkExtra)}</p>
+            </div>
+
             {/* Working Days */}
             <div className="space-y-1.5">
               <label className={SECTION_LABEL}>Working Days</label>
@@ -1467,6 +1506,13 @@ function ShiftsPage() {
                 min={0}
                 disabled={form.flexibleHours}
               />
+              <p className="text-[11px] text-muted-foreground leading-relaxed -mt-1">
+                {form.flexibleHours
+                  ? "Not used: arrival time does not matter on a flexible shift."
+                  : Number(form.halfDayLateAfterMin) > 0
+                    ? `Punch-in at ${to12hLabel(addMinsHHMM(form.startTime, Number(form.halfDayLateAfterMin) + 1))} or later = Half Day. Up to ${to12hLabel(addMinsHHMM(form.startTime, Number(form.halfDayLateAfterMin)))} it is not.`
+                    : `Off: arriving late is only marked Late, and the day is graded on hours. Example: enter ${Math.max(1, Number(form.halfDayLatePunchInMin) || 5)} to make a punch-in at ${to12hLabel(addMinsHHMM(form.startTime, Math.max(1, Number(form.halfDayLatePunchInMin) || 5) + 1))} or later a Half Day.`}
+              </p>
               <FormInput
                 label="Minimum hours for a Full Day (optional)"
                 type="number"

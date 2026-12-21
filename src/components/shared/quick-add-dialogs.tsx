@@ -150,6 +150,7 @@ export function QuickAddBranchDialog({ open, onOpenChange, onCreated }: QuickAdd
               <div className="flex items-center justify-between mb-2">
                 <label className="text-[10px] font-black uppercase tracking-[0.15em] text-muted-foreground ml-1">Geographic Coordinates</label>
                 <ActionButton
+                  type="button"
                   variant="refresh"
                   icon={Crosshair}
                   showLabel

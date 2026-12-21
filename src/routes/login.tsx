@@ -328,6 +328,7 @@ function LoginPage() {
         token: data.token,
         loggedInAt: Date.now(),
         permissions: data.permissions,
+        hideConfidential: data.hideConfidential,
       });
 
       setLiveMessage("Signed in.");

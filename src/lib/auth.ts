@@ -24,6 +24,15 @@ export interface Session {
   address?: string;
   email?: string;
   permissions?: Record<string, PagePermission>;
+  // Sub-admins only: what their company admin keeps from them. The server
+  // already sends "******" for these; the flags tell pages to say so.
+  hideConfidential?: HideConfidential;
+}
+
+export interface HideConfidential {
+  pay: boolean;
+  bank: boolean;
+  ids: boolean;
 }
 
 const ROLES: ReadonlyArray<Session["role"]> = ["superadmin", "admin", "employee", "subadmin"];

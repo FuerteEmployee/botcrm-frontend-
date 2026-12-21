@@ -715,6 +715,7 @@ function BranchesPage() {
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <span className="text-[10px] font-black uppercase tracking-[0.15em] text-muted-foreground ml-1">Geographic Coordinates</span>
                   <ActionButton
+                    type="button"
                     variant="refresh"
                     icon={Crosshair}
                     showLabel

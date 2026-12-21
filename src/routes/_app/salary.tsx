@@ -24,7 +24,8 @@ import { fetchApprovedAdvancesForEmployee, type AdvanceSalaryRequest } from "@/s
 import { fetchApprovedExpensesForEmployee, type Expense } from "@/services/expense-service";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { formatINR } from "@/lib/format";
+import { formatINR, MASKED_MONEY, MASKED_TEXT } from "@/lib/format";
+import { useConfidential } from "@/hooks/use-confidential";
 import { downloadCSV } from "@/lib/export";
 import { isNativeApp } from "@/lib/geolocation";
 import { SkeletonLoader } from "@/components/shared/skeleton-loader";
@@ -97,6 +98,7 @@ function SalaryPage() {
   const { can } = usePermission();
   const canCreate = can("salary", "create");
   const canEdit = can("salary", "edit");
+  const hidePay = useConfidential().pay;
   const canDelete = can("salary", "delete");
 
   const { departments } = useDepartmentService();
@@ -183,7 +185,7 @@ function SalaryPage() {
       { header: "Pay type", value: (r) => r.employmentType || "monthly" },
       { header: "Salary", value: (r) => r.baseSalary },
       { header: "Days paid", value: (r) => (r.payableDays != null ? `${r.payableDays} of ${r.totalDaysInWindow ?? ""}` : "") },
-      { header: "Earned", value: (r) => Math.round(earnedOf(r) * 100) / 100 },
+      { header: "Earned", value: (r) => (hidePay ? MASKED_TEXT : Math.round(earnedOf(r) * 100) / 100) },
       { header: "Deductions", value: (r) => r.deductions },
       { header: "Net pay", value: (r) => r.totalSalary },
       { header: "Status", value: (r) => statusLabel(r.status) },
@@ -340,9 +342,9 @@ function SalaryPage() {
           <SkeletonLoader type="stats" count={3} className="col-span-2 sm:col-span-3" />
         ) : (
           <>
-            <StatCard label="Total Payroll" value={formatINR(total)} icon={Wallet} accent="primary" className="col-span-2 sm:col-span-1" />
-            <StatCard label="Paid" value={formatINR(paid)} icon={CheckCircle2} accent="success" />
-            <StatCard label="Not paid yet" value={formatINR(unpaid)} icon={Wallet} accent="warning" />
+            <StatCard label="Total Payroll" value={hidePay ? MASKED_MONEY : formatINR(total)} icon={Wallet} accent="primary" className="col-span-2 sm:col-span-1" />
+            <StatCard label="Paid" value={hidePay ? MASKED_MONEY : formatINR(paid)} icon={CheckCircle2} accent="success" />
+            <StatCard label="Not paid yet" value={hidePay ? MASKED_MONEY : formatINR(unpaid)} icon={Wallet} accent="warning" />
           </>
         )}
       </div>

@@ -62,7 +62,11 @@ export interface DashboardSummary {
     tickets: number | null;
     advances: number | null;
     expenses: number | null;
+    /** Internships ending within 14 days or already ended (person still active). */
+    internships?: number | null;
   };
+  /** The interns behind pending.internships, soonest first. */
+  internships?: { _id: string; name: string; endDate: string | null; daysLeft: number | null; ended: boolean; unpaid: boolean }[];
   recentEmployees: {
     _id: string;
     name: string;

@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { ActionButton } from "./action-button";
 
 interface GridCardProps {
-  title: string;
+  title: string | React.ReactNode;
   subtitle?: string | React.ReactNode;
   icon: React.ReactNode;
   iconBgColor?: string;

@@ -26,6 +26,10 @@ export type AttendanceStatus =
 export function statusLabel(status?: string | null): string {
   if (!status) return "—";
   if (status === "needs_review") return "Needs review";
+  if (status === "wfh") return "WFH"; // `capitalize` would show "Wfh"
+  // Listed on the Attendance page so nobody reads them as missing.
+  if (status === "weekly-off") return "Weekly off";
+  if (status === "on-leave") return "On leave";
   return status;
 }
 
@@ -51,6 +55,12 @@ export function statusClass(status?: string | null): string {
       return "bg-muted text-muted-foreground border border-border/60";
     case "absent":
       return "bg-destructive/10 text-destructive";
+    case "weekly-off":
+      return "bg-slate-500/10 text-slate-600 dark:text-slate-300";
+    case "holiday":
+      return "bg-violet-500/10 text-violet-600 dark:text-violet-300";
+    case "on-leave":
+      return "bg-teal-500/10 text-teal-700 dark:text-teal-300";
     default:
       // Unknown: neutral, never red. See the note at the top.
       return "bg-muted text-muted-foreground";

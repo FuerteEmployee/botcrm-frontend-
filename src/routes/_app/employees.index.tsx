@@ -1,7 +1,7 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState, useEffect } from "react";
 import { z } from "zod";
-import { Plus, Search, Pencil, Trash2, Eye, Filter, LayoutGrid, List, MoreVertical, MoreHorizontal, Phone, Mail, MapPin, Building2, UserCircle2, Calendar, Check, Clock, UserX, FileSpreadsheet } from "lucide-react";
+import { Plus, Search, Pencil, Trash2, Eye, Filter, LayoutGrid, List, MoreVertical, MoreHorizontal, Phone, Mail, MapPin, Building2, UserCircle2, Calendar, Check, Clock, UserX, FileSpreadsheet, GraduationCap } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { PageHeader } from "@/components/shared/page-header";
 import { ActionButton } from "@/components/shared/action-button";
@@ -41,11 +41,14 @@ import { OrgLoadError } from "@/components/branches/org-load-error";
 import { useLayoutSettings } from "@/hooks/use-layout-settings";
 import { usePermission } from "@/hooks/use-permission";
 import { EmployeeImportDialog } from "@/components/employees/employee-import-dialog";
+import { InternBadge } from "@/components/employees/intern-badge";
 
 const employeesSearchSchema = z.object({
   departmentId: z.string().optional(),
   // Branches page "N staff" link, and its "move them first" delete refusal.
   branchId: z.string().optional(),
+  // Dashboard "Internships ending" link: ?kind=interns.
+  kind: z.enum(["all", "interns", "staff"]).optional(),
 });
 
 export const Route = createFileRoute("/_app/employees/")({
@@ -57,14 +60,18 @@ const PAGE_SIZE = 10;
 
 function EmployeesPage() {
   const navigate = useNavigate();
-  const { departmentId, branchId } = Route.useSearch();
+  const { departmentId, branchId, kind } = Route.useSearch();
   const [hasMounted, setHasMounted] = useState(false);
   const [search, setSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState<string>(departmentId || "all");
   const [branchFilter, setBranchFilter] = useState<string>(branchId || "all");
   const [shiftFilter, setShiftFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("active");
+  const [kindFilter, setKindFilter] = useState<string>(kind || "all");
   const [page, setPage] = useState(1);
+  useEffect(() => {
+    if (kind) { setKindFilter(kind); setPage(1); }
+  }, [kind]);
 
   // Follow the link when it changes while the page is open (the Branches and
   // Departments pages link here with ?branchId= / ?departmentId=).
@@ -120,7 +127,8 @@ function EmployeesPage() {
     departmentId: deptFilter,
     branchId: branchFilter,
     shiftId: shiftFilter,
-    status: statusFilter
+    status: statusFilter,
+    kind: kindFilter,
   });
 
   const { departments } = useDepartmentService();
@@ -141,7 +149,7 @@ function EmployeesPage() {
   // One honest count for what is on screen. It used to read "25 total staff
   // members · 10 active (current page)", mixing the filtered total with a
   // count of whichever ten rows happened to be showing.
-  const isFiltered = !!search.trim() || deptFilter !== "all" || branchFilter !== "all" || shiftFilter !== "all";
+  const isFiltered = !!search.trim() || deptFilter !== "all" || branchFilter !== "all" || shiftFilter !== "all" || kindFilter !== "all";
   const headerCount = `${totalRecords} ${statusFilter === "all" ? "" : `${statusFilter} `}${totalRecords === 1 ? "employee" : "employees"}${isFiltered ? " match these filters" : ""}`;
 
   const handleDelete = async () => {
@@ -316,6 +324,18 @@ function EmployeesPage() {
                 <SelectItem value="all">All statuses</SelectItem>
               </SelectContent>
             </Select>
+
+            <Select value={kindFilter} onValueChange={(v) => { setKindFilter(v); setPage(1); }}>
+              <SelectTrigger aria-label="Employees or interns" className="w-full md:w-[140px] h-11 md:h-10 border border-sky-500/20 bg-sky-500/5 text-sky-700 dark:text-sky-300 hover:bg-sky-500/10 rounded-xl text-[13px] font-medium transition-all gap-2 px-3 shadow-none">
+                <GraduationCap className="hidden sm:block h-3.5 w-3.5 shrink-0" />
+                <SelectValue placeholder="Everyone" />
+              </SelectTrigger>
+              <SelectContent className="rounded-xl border-border/60">
+                <SelectItem value="all">Everyone</SelectItem>
+                <SelectItem value="staff">Employees</SelectItem>
+                <SelectItem value="interns">Interns</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
 
@@ -389,6 +409,7 @@ function EmployeesPage() {
                       {(e.shiftId as any)?.name || "No shift assigned"}
                     </span>
                   </div>
+                  <InternBadge employee={e} />
                 </GridCard>
               ))}
             </div>
@@ -444,7 +465,7 @@ function EmployeesPage() {
                         )}
                       </Avatar>
                       <div className="min-w-0">
-                        <div className="text-[14px] font-bold text-foreground leading-tight mb-1">{e.name}</div>
+                        <div className="text-[14px] font-bold text-foreground leading-tight mb-1 flex flex-wrap items-center gap-1.5">{e.name}<InternBadge employee={e} /></div>
                         <div className="flex items-center gap-4">
                           {/* No invented address: "emp@bot-hrms.com" stood in
                               for every employee without an email. */}

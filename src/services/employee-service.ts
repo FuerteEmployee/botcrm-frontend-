@@ -93,6 +93,10 @@ export interface Employee {
   dob?: string;
   joiningDate?: string;
   employmentType?: 'monthly' | 'daily' | 'hourly';
+  /** Intern on a fixed placement; salary is the stipend (0 = unpaid). */
+  isIntern?: boolean;
+  /** Last day of the internship, IST 'YYYY-MM-DD'. */
+  internshipEndDate?: string | null;
   deviceUserId?: string; // PIN this employee is enrolled under on a biometric attendance device
   leadDeletionPermission?: boolean;
   trackingEnabled?: boolean;
@@ -136,6 +140,8 @@ interface EmployeeParams {
   branchId?: string;
   shiftId?: string;
   status?: string;
+  /** 'interns' or 'staff' (everyone else); 'all' by default. */
+  kind?: string;
 }
 
 /**
@@ -154,10 +160,10 @@ export function useEmployeeSeatUsage() {
 
 export function useEmployeeService(params: EmployeeParams = {}) {
   const queryClient = useQueryClient();
-  const { page = 1, limit = ALL_ROWS, search = "", departmentId = "all", branchId = "all", shiftId = "all", status = "active" } = params;
+  const { page = 1, limit = ALL_ROWS, search = "", departmentId = "all", branchId = "all", shiftId = "all", status = "active", kind = "all" } = params;
 
   const { data, isLoading, isFetching, isError, error, refetch, isRefetching } = useQuery<EmployeeResponse>({
-    queryKey: ["employees", page, limit, search, departmentId, branchId, shiftId, status],
+    queryKey: ["employees", page, limit, search, departmentId, branchId, shiftId, status, kind],
     queryFn: async () => {
       const qp = new URLSearchParams();
       qp.append("page", page.toString());
@@ -194,7 +200,8 @@ export function useEmployeeService(params: EmployeeParams = {}) {
             (e.shiftId as any)?._id === shiftId ||
             (e.shiftIds || []).some((s: any) => (s?._id || s) === shiftId);
           const matchesStatus = status === "all" || e.status === status;
-          return matchesSearch && matchesDept && matchesBranch && matchesShift && matchesStatus;
+          const matchesKind = kind === "all" || (kind === "interns" ? e.isIntern === true : e.isIntern !== true);
+          return matchesSearch && matchesDept && matchesBranch && matchesShift && matchesStatus && matchesKind;
         });
 
         const start = (page - 1) * limit;

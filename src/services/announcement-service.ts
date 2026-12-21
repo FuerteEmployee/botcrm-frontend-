@@ -44,8 +44,16 @@ export interface Announcement {
   /** `ids` is only sent to the admin panel. */
   audience?: { mode: AudienceMode; ids?: string[] };
   isOpen?: boolean;
+  /** Shown to employees at all. Off: switched off, or closed by itself. */
+  active?: boolean;
+  closedAt?: string | null;
+  closedReason?: "manual" | "all_done" | null;
+  showUntil?: string | null;
+  closeWhenAllDone?: boolean;
+  /** Admin panel: whether employees see it now, and if not, why. */
+  state?: NoticeState;
   /** Admin panel: progress over the active employees it is for. */
-  stats?: { audience: number; seen: number; read: number; answered: number };
+  stats?: { audience: number; seen: number; read: number; answered: number; done?: number };
   /** Employees: their own response, and whether the app should pop it up. */
   myResponse?: MyNoticeResponse | null;
   pending?: boolean;
@@ -60,14 +68,30 @@ export interface AnnouncementInput {
   display: { popup: boolean; markAsRead: boolean };
   question: AnnouncementQuestion;
   closesAt: string | null;
+  showUntil: string | null;
+  closeWhenAllDone: boolean;
   audience: { mode: AudienceMode; ids: string[] };
+}
+
+export interface NoticeState {
+  live: boolean;
+  /** Why it is closed: switched off, everyone done, or its time ended. */
+  reason: "manual" | "all_done" | "timer" | null;
+  at: string | null;
 }
 
 export const hasQuestion = (a: Pick<Announcement, "question">) => !!a.question && a.question.kind !== "none";
 
+/** What "done" means for this notice, in words: "answered", "marked it read", "seen it". */
+export function doneWord(a: Pick<AnnouncementInput, "question" | "display">): string {
+  if (a.question && a.question.kind !== "none") return "answered";
+  if (a.display?.markAsRead) return "marked it read";
+  return "seen it";
+}
+
 export interface NoticeResults {
   announcement: Announcement;
-  totals: { audience: number; seen: number; read: number; answered: number; notAnswered: number };
+  totals: { audience: number; seen: number; read: number; answered: number; notAnswered: number; done?: number };
   options: { index: number; label: string; count: number; people: { employeeId: string; name: string }[] }[];
   number: { answered: number; total: number; average: number | null; min: number | null; max: number | null; unit: string } | null;
   people: {
@@ -109,7 +133,8 @@ export function useNoticeFeed(enabled = true) {
     queryKey: ["announcements", "feed"],
     queryFn: async () => {
       const { data } = await apiClient.get("/announcements", { quietUpgrade: true });
-      const list: Announcement[] = Array.isArray(data) ? data : [];
+      // Admins get closed notices too (with `state`); the bell shows live ones.
+      const list: Announcement[] = (Array.isArray(data) ? data : []).filter((a: Announcement) => a.state?.live !== false);
       return [...list].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     },
     enabled,
@@ -188,6 +213,20 @@ export function useAnnouncementService() {
     onError: (e) => toastError(e, "Could not change the pin. Please try again."),
   });
 
+  const activeMutation = useMutation({
+    mutationFn: async ({ id, active }: { id: string; active: boolean }) => {
+      const { data } = await apiClient.patch(`/announcements/${id}/active`, { active });
+      return data as { announcement: Announcement; notes: string[] };
+    },
+    onSuccess: (data, vars) => {
+      refresh();
+      const notes = data?.notes || [];
+      if (vars.active) toast.success("Showing to employees again", notes.length ? { description: notes.join(" ") } : undefined);
+      else toast.success("Hidden from employees", { description: "It stays here with its results. Switch it on any time." });
+    },
+    onError: (e) => toastError(e, "Could not change the notice. Please try again."),
+  });
+
   return {
     announcements,
     isLoading,
@@ -195,6 +234,8 @@ export function useAnnouncementService() {
     error,
     refetch,
     isFetching,
+    setActive: activeMutation.mutateAsync,
+    activatingId: activeMutation.isPending ? activeMutation.variables?.id : undefined,
     createAnnouncement: createMutation.mutateAsync,
     updateAnnouncement: updateMutation.mutateAsync,
     deleteAnnouncement: deleteMutation.mutateAsync,
