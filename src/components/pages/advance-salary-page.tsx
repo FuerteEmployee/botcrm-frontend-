@@ -42,7 +42,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
-import { formatINR, formatINRFull } from '@/lib/format';
+import { formatINR, formatINRFull, MASKED_MONEY } from '@/lib/format';
+import { useConfidential } from '@/hooks/use-confidential';
 
 /**
  * Stat totals are compact (₹2.5L, ₹10Cr). Past ₹10,000 Cr a total can only
@@ -108,6 +109,7 @@ export function AdvanceSalaryPage() {
   // Only the admin decides (the server refuses sub-admins, see
   // advanceSalary.js); sub-admins with view permission see the same list.
   const isAdminRole = session?.role === 'admin' || session?.role === 'superadmin';
+  const hidePay = useConfidential().pay;
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'repaid'>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | 'advance-salary' | 'loan'>('all');
@@ -297,7 +299,7 @@ export function AdvanceSalaryPage() {
           <MoneyStatTile
             key={stat.label}
             label={stat.label}
-            value={statAmount(stat.value)}
+            value={hidePay ? MASKED_MONEY : statAmount(stat.value)}
             subLabel={`${stat.count} ${stat.count === 1 ? 'request' : 'requests'}${typeFilter === 'loan' ? ' · loans' : typeFilter === 'advance-salary' ? ' · advances' : ''}`}
             icon={stat.icon}
             accent={stat.accent}

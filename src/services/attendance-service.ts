@@ -165,7 +165,7 @@ export interface AttendanceEdit {
 }
 
 /** Every query an admin edit of a day can change. */
-const DAY_DEPENDENT_QUERIES = ["attendance", "attendance-stats", "absent-today", "punch-log", "user-history", "regularizations"];
+const DAY_DEPENDENT_QUERIES = ["attendance", "attendance-stats", "absent-today", "off-day", "employee-month", "punch-log", "user-history", "regularizations"];
 
 export function useAttendanceService(
   startDate?: string,
@@ -319,4 +319,123 @@ export function usePunchLog(employeeId?: string, date?: string, enabled = true) 
   });
 
   return { taps: data?.taps ?? [], dayKey: data?.dayKey, isLoading };
+}
+
+// ─── One employee's month, for checking before payroll ───────────────────────
+
+/** What a day is, in the order payroll decides it. */
+export type MonthDayKind = "worked" | "absent" | "leave" | "holiday" | "weekly_off" | "not_joined" | "upcoming" | "today";
+
+/** Plain facts about a stored day (backend utils/day_audit.js dayFlags). */
+export type DayFlag =
+  | "auto_exit" | "closed_at_shift_end" | "corrected" | "admin_edit" | "sent_late" | "machine"
+  | "wfh" | "late" | "needs_review" | "open" | "lunch_tapped" | "rules_differ" | "duplicate"
+  | "worked_on_off_day" | "request";
+
+export interface AdminActionEntry {
+  at: string;
+  by: string | null;
+  role: string | null;
+  label: string;
+  area?: string | null;
+  dayKey?: string | null;
+  changes: { field: string; from: string | null; to: string | null }[];
+}
+
+export interface EmployeeMonthDay {
+  dayKey: string;
+  weekday: string;
+  kind: MonthDayKind;
+  holiday: string | null;
+  weeklyOff: boolean;
+  leave: { _id: string; status: "approved" | "pending"; type: string | null; portion: string; reason: string | null } | null;
+  record: AttendanceRecord | null;
+  extraRecords: string[];
+  /** What today's rules make of the day (closed days only). */
+  expected: { status: AttendanceRecord["status"]; workedMs: number | null; requiredMs: number | null; reasons: string[] } | null;
+  payNow: number | null;
+  payByRules: number | null;
+  flags: DayFlag[];
+  events: { type: string; source: string; at: string; closeReason: string | null; sessionNumber?: number }[];
+  adminActions: AdminActionEntry[];
+}
+
+export interface EmployeeMonth {
+  employee: {
+    _id: string; name: string; phone: string; status?: string; joiningDate?: string | null;
+    shift: { _id: string; name: string; startTime: string; endTime: string } | null;
+    branch: { branchName?: string } | null;
+    weeklyOffs: { day: string; weeks: number[] }[];
+    weeklyOffHistory: { until: string; weeklyHolidays: { day: string; weeks: number[] }[] }[];
+  };
+  year: number;
+  month: number;
+  todayKey: string;
+  rulesNote: string;
+  totals: {
+    present: number; late: number; halfDay: number; wfh: number; absent: number; leave: number; leavePending: number;
+    weeklyOff: number; holiday: number; needsReview: number; open: number; notJoined: number; upcoming: number;
+    workedOnOffDay: number; autoExit: number; closedAtShiftEnd: number; adminEdit: number; corrected: number;
+    rulesDiffer: number; duplicate: number; workedMs: number;
+  };
+  days: EmployeeMonthDay[];
+  requests: {
+    tickets: {
+      _id: string; type: string; reason?: string; status: string; adminRemark: string | null; createdAt: string; updatedAt: string;
+      regularizationId: string | null;
+      correction: { field: string; dayKey: string | null; requestedTime?: string; recordedTime?: string; appliedTime?: string } | null;
+    }[];
+    corrections: {
+      _id: string; dayKey: string; status: string; reason: string | null; adminRemark: string | null;
+      requestedPunchIn?: string; requestedPunchOut?: string; requestedLunchInTime?: string; requestedLunchOutTime?: string;
+      originalPunchIn?: string; originalPunchOut?: string;
+      submittedBy: { name: string; role: string } | null; reviewedBy: { name: string; role: string } | null;
+      reviewedAt: string | null; createdAt: string; ticketId: string | null;
+    }[];
+    leaves: {
+      _id: string; status: string; type: string | null; startKey: string; endKey: string; duration?: number;
+      portion: string; reason: string | null; adminRemark: string | null; createdAt: string; updatedAt: string;
+    }[];
+  };
+  adminActions: AdminActionEntry[];
+  /** Null when the viewer may not see salaries. */
+  salary: {
+    monthlySalary: number;
+    employmentType: string;
+    stored: {
+      _id: string; status: string; payableDays: number; netSalary: number; grossSalary?: number; totalSalary?: number;
+      remarks?: string; updatedAt: string; paidAt?: string | null; needsReview?: boolean;
+    } | null;
+    now: { payableDays?: number; netSalary?: number; grossSalary?: number; remarks?: string; error?: string } | null;
+  } | null;
+}
+
+export function useEmployeeMonth(employeeId?: string, year?: number, month?: number) {
+  return useQuery<EmployeeMonth>({
+    queryKey: ["employee-month", employeeId, year, month],
+    queryFn: async () => {
+      const { data } = await apiClient.get("/attendance/employee-month", { params: { employeeId, year, month } });
+      return data;
+    },
+    enabled: !!employeeId && !!year && !!month,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export interface OffDayPerson extends AbsentEmployee {
+  leavePortion?: string;
+}
+
+/** Who is on weekly off, a holiday or leave on one IST day (never counted absent). */
+export function useOffDay(date?: string) {
+  const { data } = useQuery<{ weeklyOff: OffDayPerson[]; holiday: OffDayPerson[]; holidayName: string | null; onLeave: OffDayPerson[] }>({
+    queryKey: ["off-day", date],
+    queryFn: async () => (await apiClient.get("/attendance/off-day", { params: { date } })).data,
+  });
+  return {
+    weeklyOff: data?.weeklyOff ?? [],
+    holiday: data?.holiday ?? [],
+    holidayName: data?.holidayName ?? null,
+    onLeave: data?.onLeave ?? [],
+  };
 }

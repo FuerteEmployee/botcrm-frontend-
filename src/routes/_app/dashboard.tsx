@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Lock,
   type LucideIcon,
+  GraduationCap,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -51,7 +52,8 @@ import {
 import { usePermission } from "@/hooks/use-permission";
 import { useAuth } from "@/hooks/use-auth";
 import { cn, toISTDateKey } from "@/lib/utils";
-import { formatINR, formatINRFull } from "@/lib/format";
+import { formatINR, formatINRFull, isMasked } from "@/lib/format";
+import { internshipInfo, INTERN_TONE } from "@/lib/internship";
 import { SkeletonLoader } from "@/components/shared/skeleton-loader";
 
 // Recharts 3 renders once at -1×-1 before it measures the box and warns about
@@ -809,6 +811,7 @@ const WAITING: {
   vis: keyof DashboardSummary["visible"];
   label: string;
   to: string;
+  search?: Record<string, string>;
   icon: LucideIcon;
 }[] = [
   { key: "leaves", vis: "leaves", label: "Leave requests", to: "/leaves", icon: CalendarOff },
@@ -828,10 +831,13 @@ const WAITING: {
   },
   { key: "expenses", vis: "expenses", label: "Expense claims", to: "/expenses", icon: Receipt },
   { key: "tickets", vis: "tickets", label: "Helpdesk tickets", to: "/tickets", icon: TicketIcon },
+  { key: "internships", vis: "employees", label: "Internships ending", to: "/employees", search: { kind: "interns" }, icon: GraduationCap },
 ];
 
 function WaitingPanel({ summary }: { summary: DashboardSummary }) {
-  const rows = WAITING.filter((w) => summary.visible[w.vis] && summary.pending[w.key] !== null);
+  // `internships` is absent from an older server's answer: hide the row then.
+  const rows = WAITING.filter((w) => summary.visible[w.vis] && summary.pending[w.key] != null);
+  const interns = summary.internships ?? [];
   if (rows.length === 0) return null;
   const total = rows.reduce((sum, w) => sum + (summary.pending[w.key] ?? 0), 0);
   return (
@@ -846,6 +852,7 @@ function WaitingPanel({ summary }: { summary: DashboardSummary }) {
             <li key={w.key}>
               <Link
                 to={w.to}
+                search={w.search as never}
                 className="flex items-center gap-3 min-h-[48px] py-1.5 -mx-2 px-2 rounded-lg hover:bg-muted/40"
               >
                 <w.icon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -866,6 +873,29 @@ function WaitingPanel({ summary }: { summary: DashboardSummary }) {
           );
         })}
       </ul>
+      {interns.length > 0 && (
+        <ul className="mt-2 space-y-1.5 border-t border-border/50 pt-3">
+          {interns.slice(0, 5).map((p) => {
+            const info = internshipInfo({ isIntern: true, internshipEndDate: p.endDate });
+            return (
+              <li key={p._id}>
+                <Link
+                  to="/employees/$employeeId"
+                  params={{ employeeId: p._id }}
+                  className="flex items-center justify-between gap-2 min-h-[40px] -mx-2 px-2 rounded-lg hover:bg-muted/40"
+                >
+                  <span className="min-w-0 truncate text-[13px] font-medium">{p.name}</span>
+                  {info && (
+                    <span className={cn("shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold", INTERN_TONE[info.tone])}>
+                      {info.badge.replace(/^Internship /, "")}
+                    </span>
+                  )}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </Panel>
   );
 }
@@ -880,6 +910,9 @@ function SalaryPanel({ summary, monthLabel }: { summary: DashboardSummary; month
     return [...head, { name: "Other departments", value: rest, color: OTHER_COLOR }];
   }, [summary.salaryDistribution]);
   const total = slices.reduce((sum, r) => sum + r.value, 0);
+  // The company admin hid pay amounts from this sub-admin: the server sent
+  // stars, and even the shares would say who earns more.
+  const payHidden = summary.salaryDistribution.some((r) => isMasked(r.value));
 
   return (
     <Panel
@@ -887,7 +920,9 @@ function SalaryPanel({ summary, monthLabel }: { summary: DashboardSummary; month
       subtitle={`Payslips for ${monthLabel}`}
       action={<SeeAll to="/salary">Salary</SeeAll>}
     >
-      {slices.length === 0 ? (
+      {payHidden ? (
+        <Empty>Salary amounts are hidden for your account.</Empty>
+      ) : slices.length === 0 ? (
         <Empty>No payslips made for {monthLabel} yet.</Empty>
       ) : (
         <div className="flex flex-col sm:flex-row items-center gap-4">

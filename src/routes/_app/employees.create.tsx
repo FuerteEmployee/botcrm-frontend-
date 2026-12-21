@@ -24,8 +24,7 @@ import {
   Banknote,
   Timer,
   CalendarCheck,
-  Fingerprint
-} from "lucide-react";
+  Fingerprint, GraduationCap } from "lucide-react";
 import { PageHeader } from "@/components/shared/page-header";
 import { ActionButton } from "@/components/shared/action-button";
 import { Button } from "@/components/ui/button";
@@ -56,6 +55,8 @@ import { SkeletonLoader } from "@/components/shared/skeleton-loader";
 import { DAYS, WEEKS, DAY_LABELS } from "@/lib/constants";
 import { DEFAULT_ATTENDANCE_EXCEPTIONS, DEFAULT_SALARY_COMPONENTS, weeklyHolidaysFromWorkDays } from "@/lib/employee-defaults";
 import { usePermission } from "@/hooks/use-permission";
+import { useConfidential } from "@/hooks/use-confidential";
+import { addMonthsKey, istTodayKey } from "@/lib/internship";
 
 type AddEmployeeSearch = {
   employeeId?: string;
@@ -115,6 +116,9 @@ function AddEmployeePage() {
   const [quickAddOpen, setQuickAddOpen] = useState<"branch" | "department" | "shift" | null>(null);
   const isEditing = !!employeeId;
   const { can } = usePermission();
+  // What the company admin keeps from this sub-admin: shown as stars, not editable
+  // (the server ignores those fields from them anyway).
+  const hidden = useConfidential();
   const isAllowed = isEditing ? can("employees", "edit") : can("employees", "create");
   // "Add New" opens the Branches/Departments/Shifts create call, which a
   // sub-admin may not hold. Offering it anyway only produced an
@@ -150,6 +154,8 @@ function AddEmployeePage() {
     branchId: "",
     branchIds: [] as string[],
     employmentType: "monthly",
+    isIntern: false,
+    internshipEndDate: "",
     shiftIds: [] as string[],
     deviceUserId: "",
     weeklyHolidays: [] as { day: string; weeks: number[] }[],
@@ -199,7 +205,12 @@ function AddEmployeePage() {
     if (!form.phone.trim()) err.phone = "Phone number is required";
     else if (form.phone.replace(/\D/g, '').length !== 10) err.phone = "Phone number must be exactly 10 digits";
     if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) err.email = "Invalid email format";
-    if (!form.salary || Number(form.salary) < 0) err.salary = "Valid salary is required";
+    // An intern's stipend may be left empty: that means unpaid (no payslip is made).
+    if (!hidden.pay && !form.isIntern && (!form.salary || Number(form.salary) < 0)) err.salary = "Valid salary is required";
+    if (form.isIntern) {
+      if (!form.internshipEndDate) err.internshipEndDate = "Enter the last day of the internship";
+      else if (form.joiningDate && form.internshipEndDate < form.joiningDate) err.internshipEndDate = "The internship cannot end before the joining date";
+    }
     if (!form.joiningDate) err.joiningDate = "Joining date is required";
     if (allowMultipleBranches) {
       if (form.branchIds.length === 0) err.branchId = "Select at least one branch";
@@ -301,6 +312,8 @@ function AddEmployeePage() {
             return primary ? [primary] : [];
           })(),
           employmentType: (emp as any).employmentType || "monthly",
+          isIntern: emp.isIntern === true,
+          internshipEndDate: emp.internshipEndDate || "",
           shiftIds: (() => {
             const ids = ((emp as any).shiftIds || []).map((s: any) => s?._id || s).filter(Boolean);
             if (ids.length) return ids;
@@ -351,7 +364,7 @@ function AddEmployeePage() {
     if (isEditing && filledFor.current !== employeeId) return;
 
     setTouched({
-      fullName: true, phone: true, email: true, salary: true, 
+      fullName: true, phone: true, email: true, salary: true, internshipEndDate: true,
       joiningDate: true, branchId: true, departmentId: true, shiftId: true
     });
 
@@ -370,6 +383,8 @@ function AddEmployeePage() {
         ...form,
         name: form.fullName,
         salary: Number(form.salary) || 0,
+        isIntern: form.isIntern,
+        internshipEndDate: form.isIntern ? form.internshipEndDate : null,
         branchIds,
         branchId: branchIds[0] || "",
         shiftIds: form.shiftIds,
@@ -608,8 +623,54 @@ function AddEmployeePage() {
                 </div>
               </div>
 
+              {/* Intern: fixed-length placement, stipend or unpaid. Counts as a seat. */}
+              <div className="col-span-1 md:col-span-2 space-y-4 pb-6 border-b border-border/40 mb-2">
+                <label className="flex items-start justify-between gap-4 cursor-pointer">
+                  <span className="min-w-0">
+                    <span className="flex items-center gap-2 text-[13px] font-bold text-foreground">
+                      <GraduationCap className="h-4 w-4 text-primary" /> This person is an intern
+                    </span>
+                    <span className="block text-[11px] text-muted-foreground mt-0.5">
+                      For a fixed period. Enter a stipend below, or leave it 0 if unpaid (no payslip is made). You are told on the dashboard when the internship is ending.
+                    </span>
+                  </span>
+                  <Switch
+                    checked={form.isIntern}
+                    aria-label="This person is an intern"
+                    onCheckedChange={(v) => setForm({ ...form, isIntern: v, internshipEndDate: v ? form.internshipEndDate || addMonthsKey(form.joiningDate || istTodayKey(), 6) : "" })}
+                  />
+                </label>
+                {form.isIntern && (
+                  <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-3 items-end">
+                    <FormInput
+                      label="Last day of internship"
+                      type="date"
+                      icon={Calendar}
+                      value={form.internshipEndDate}
+                      min={form.joiningDate || undefined}
+                      onChange={e => setForm({ ...form, internshipEndDate: e.target.value })}
+                      onBlur={() => handleBlur('internshipEndDate')}
+                      error={touched.internshipEndDate ? errors.internshipEndDate : undefined}
+                      required
+                    />
+                    <div className="flex gap-2">
+                      {[3, 6, 12].map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setForm({ ...form, internshipEndDate: addMonthsKey(form.joiningDate || istTodayKey(), m) })}
+                          className="h-12 min-w-[64px] px-3 rounded-xl border border-border/60 text-[12px] font-semibold hover:bg-muted/40"
+                        >
+                          {m} months
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <FormInput
-                label="Salary Amount (₹)"
+                label={form.isIntern ? "Stipend a month (₹), 0 if unpaid" : "Salary Amount (₹)"}
                 icon={IndianRupee}
                 placeholder="Enter amount"
                 value={form.salary}
@@ -623,7 +684,9 @@ function AddEmployeePage() {
                 }}
                 onBlur={() => handleBlur('salary')}
                 error={touched.salary ? errors.salary : undefined}
-                required
+                required={!hidden.pay && !form.isIntern}
+                disabled={hidden.pay}
+                title={hidden.pay ? "Hidden for your account" : undefined}
               />
 
               <FormInput
@@ -1000,12 +1063,14 @@ function AddEmployeePage() {
                 label="Aadhaar Number"
                 placeholder="0000 0000 0000"
                 value={form.aadhaarNo}
+                disabled={hidden.ids}
                 onChange={e => setForm({ ...form, aadhaarNo: e.target.value })}
               />
               <FormInput
                 label="PAN Number"
                 placeholder="ABCDE1234F"
                 value={form.panNo}
+                disabled={hidden.ids}
                 onChange={e => setForm({ ...form, panNo: e.target.value })}
               />
               <FormInput
@@ -1064,6 +1129,8 @@ function AddEmployeePage() {
 
           <Card id="bank" className="p-8 border border-border/60 bg-card rounded-xl shadow-sm scroll-mt-28">
             <SectionTitle title="Bank Information" icon={Banknote} className="mb-8" />
+            {hidden.bank && <p className="-mt-4 mb-6 text-[12px] text-muted-foreground">Bank details are hidden for your account.</p>}
+            <fieldset disabled={hidden.bank} className="contents">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-8">
               <FormInput
                 label="Account Number"
@@ -1098,6 +1165,7 @@ function AddEmployeePage() {
                 />
               </div>
             </div>
+            </fieldset>
           </Card>
         </div>
 
@@ -1126,6 +1194,9 @@ function AddEmployeePage() {
                 <h3 className="text-[14px] font-bold tracking-tight">Salary Configuration</h3>
               </div>
             </div>
+            {hidden.pay ? (
+              <p className="text-[12px] text-muted-foreground">Salary amounts are hidden for your account. Ask your company admin to set them.</p>
+            ) : (<>
 
             {globalSettings?.salaryTemplates && globalSettings.salaryTemplates.length > 0 && (
               <div className="mb-4 pt-1">
@@ -1259,6 +1330,7 @@ function AddEmployeePage() {
                   ))}
               </div>
             </div>
+            </>)}
           </Card>
 
           <div className="flex flex-col gap-2.5 pt-2">

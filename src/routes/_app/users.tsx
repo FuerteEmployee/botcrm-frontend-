@@ -66,7 +66,18 @@ type SubAdmin = {
   phone: string;
   isActive?: boolean;
   permissions?: Record<string, Partial<PagePermission>> | null;
+  hideConfidential?: Partial<Hidden> | null;
 };
+
+// What a sub-admin is kept from even on pages they may open. Enforced by the
+// server (backend utils/confidential.js): it sends "******" instead.
+type Hidden = { pay: boolean; bank: boolean; ids: boolean };
+const HIDDEN_GROUPS: { key: keyof Hidden; label: string; hint: string }[] = [
+  { key: "pay", label: "salary and pay amounts", hint: "Salaries, payslips, advances and loans, payroll totals. They can still mark a salary paid." },
+  { key: "bank", label: "bank details", hint: "Account number, IFSC, bank and branch name." },
+  { key: "ids", label: "PAN and Aadhaar", hint: "The numbers and the uploaded photos." },
+];
+const readHidden = (h?: Partial<Hidden> | null): Hidden => ({ pay: h?.pay === true, bank: h?.bank === true, ids: h?.ids === true });
 
 function buildDefaultPerms(): Perms {
   return ALL_PAGES.reduce<Perms>((acc, { key }) => {
@@ -209,7 +220,9 @@ function UsersPage() {
 
   const accessText = (u: SubAdmin) => {
     const n = Object.values(mergePerms(u.permissions)).filter((p) => p.view).length;
-    return `${n} of ${ALL_PAGES.length} pages`;
+    const h = readHidden(u.hideConfidential);
+    const hiddenCount = [h.pay, h.bank, h.ids].filter(Boolean).length;
+    return `${n} of ${ALL_PAGES.length} pages${hiddenCount ? ` · ${hiddenCount} hidden` : ""}`;
   };
 
   return (
@@ -427,12 +440,13 @@ function UserFormDialog({
   const [name, setName] = useState(user?.name || "");
   const [phone, setPhone] = useState(user?.phone || "");
   const [perms, setPerms] = useState<Perms>(() => (user ? mergePerms(user.permissions) : buildDefaultPerms()));
+  const [hidden, setHidden] = useState<Hidden>(() => readHidden(user?.hideConfidential));
   const [touched, setTouched] = useState(false);
 
   const mut = useMutation({
     mutationFn: (payload: any) =>
       isEdit
-        ? apiClient.put(`/users/admin-users/${user!._id}`, { name: payload.name, permissions: payload.permissions })
+        ? apiClient.put(`/users/admin-users/${user!._id}`, { name: payload.name, permissions: payload.permissions, hideConfidential: payload.hideConfidential })
         : apiClient.post("/users/admin-users", payload),
     onSuccess: () => {
       toast.success(isEdit ? "Saved. Their menu shows the new pages the next time they sign in." : "Sub-admin added. They can sign in with this phone number.");
@@ -581,6 +595,31 @@ function UserFormDialog({
               </table>
             </div>
           </div>
+
+          <div className="space-y-2.5">
+            <div>
+              <p className="text-sm font-semibold">Hide confidential details</p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                They still open the pages ticked above, but these show as ****** and they cannot change them.
+              </p>
+            </div>
+            <div className="border rounded-lg divide-y">
+              {HIDDEN_GROUPS.map(({ key, label, hint }) => (
+                <label key={key} className="flex items-start gap-3 px-3 py-2.5 cursor-pointer min-h-10">
+                  <Checkbox
+                    checked={hidden[key]}
+                    aria-label={`Hide ${label}`}
+                    onCheckedChange={(v) => setHidden((prev) => ({ ...prev, [key]: !!v }))}
+                    className="h-5 w-5 mt-0.5"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-medium">Hide {label}</span>
+                    <span className="block text-[11px] text-muted-foreground">{hint}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
         </div>
 
         <div className="flex justify-end gap-2 px-4 sm:px-6 py-4 border-t">
@@ -588,7 +627,7 @@ function UserFormDialog({
           <Button
             className="h-10"
             disabled={mut.isPending || !isValid}
-            onClick={() => mut.mutate({ name: name.trim(), phone: phoneDigits, permissions: perms })}
+            onClick={() => mut.mutate({ name: name.trim(), phone: phoneDigits, permissions: perms, hideConfidential: hidden })}
           >
             {mut.isPending ? "Saving…" : isEdit ? "Save changes" : "Add sub-admin"}
           </Button>

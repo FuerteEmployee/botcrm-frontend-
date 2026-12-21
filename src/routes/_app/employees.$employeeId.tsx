@@ -1,4 +1,6 @@
-import { createFileRoute, Link, useParams } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate, useParams } from "@tanstack/react-router";
+import { z } from "zod";
+import { AttendanceMonth } from "@/components/employees/attendance-month";
 import { useState, useMemo, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -60,7 +62,9 @@ import { statusLabel, statusClass } from "@/lib/attendance-status";
 import { DeviceTab } from "@/components/employees/device-tab";
 import { IdDocumentUpload } from "@/components/employees/id-document-upload";
 import { IdDocumentPreview } from "@/components/employees/id-document-preview";
-import { formatINR, formatINRFull } from "@/lib/format";
+import { formatINR, formatINRFull, MASKED_MONEY, isMasked } from "@/lib/format";
+import { internshipInfo, INTERN_TONE } from "@/lib/internship";
+import { useConfidential } from "@/hooks/use-confidential";
 import { usePermission } from "@/hooks/use-permission";
 
 // A stored calendar date (DOB, joining date) as people read it. Printed raw,
@@ -87,7 +91,15 @@ const formatHm = (ms: number) => `${Math.floor(ms / 3600000)}h ${String(Math.flo
 
 const EMPLOYMENT_LABELS: Record<string, string> = { monthly: "Monthly pay", daily: "Daily wage", hourly: "Hourly pay" };
 
+// ?tab=attendance&month=2026-12 opens the month view directly (the
+// Attendance page links each name here).
+const employeeSearchSchema = z.object({
+  tab: z.enum(["profile", "attendance", "device"]).optional().catch(undefined),
+  month: z.string().regex(/^\d{4}-\d{2}$/).optional().catch(undefined),
+});
+
 export const Route = createFileRoute("/_app/employees/$employeeId")({
+  validateSearch: (search) => employeeSearchSchema.parse(search),
   component: EmployeeDetailsPage,
 });
 
@@ -99,7 +111,8 @@ function EmployeeDetailsPage() {
   // an inactive employee, or one past the first page/limit, would get
   // filtered out client-side before the lookup even runs, showing a false
   // "Employee not found" for someone who genuinely exists.
-  const { employees, isLoading: empLoading } = useEmployeeService({ limit: 100000, status: "all" });
+  const { employees, isLoading: empLoading, updateEmployee, isUpdating } = useEmployeeService({ limit: 100000, status: "all" });
+  const [confirmPermanent, setConfirmPermanent] = useState(false);
   const { departments, isLoading: deptLoading } = useDepartmentService();
   const { branches, isLoading: branchLoading } = useBranchService();
   const { shifts } = useShiftService();
@@ -110,6 +123,8 @@ function EmployeeDetailsPage() {
     employeeId
   );
   const { can } = usePermission();
+  // Details the company admin keeps from this sub-admin (already starred out by the server).
+  const hidden = useConfidential();
 
   const isLoading = empLoading || deptLoading || branchLoading;
 
@@ -150,7 +165,14 @@ function EmployeeDetailsPage() {
     return names.length ? names.join(", ") : "N/A";
   };
 
-  const [activeTab, setActiveTab] = useState<"profile" | "attendance" | "device">("profile");
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: "/employees/$employeeId" });
+  const activeTab = search.tab ?? "profile";
+  const setActiveTab = (tab: "profile" | "attendance" | "device") =>
+    navigate({ search: (prev: z.infer<typeof employeeSearchSchema>) => ({ ...prev, tab }), replace: true });
+  const thisMonthKey = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; })();
+  const monthKey = search.month ?? thisMonthKey;
+  const setMonthKey = (month: string) => navigate({ search: (prev: z.infer<typeof employeeSearchSchema>) => ({ ...prev, month }), replace: true });
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [selectedLog, setSelectedLog] = useState<AttendanceRecord | null>(null);
   const [showAllSessions, setShowAllSessions] = useState(false);
@@ -378,6 +400,54 @@ function EmployeeDetailsPage() {
         )}
       </div>
 
+      {/* Intern: how long, and what to do when it is ending (never switched off by itself). */}
+      {(() => {
+        const info = internshipInfo(employee);
+        if (!info) return null;
+        const unpaid = !isMasked(employee.salary) && !(Number(employee.salary) > 0);
+        return (
+          <div className={cn("mx-2 rounded-xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-3", INTERN_TONE[info.tone])}>
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <GraduationCap className="h-4 w-4 shrink-0 mt-0.5" aria-hidden />
+              <p className="text-[13px] font-medium">
+                {info.sentence}
+                <span className="block text-[12px] opacity-80 font-normal">
+                  {unpaid ? "Unpaid intern: no payslip is made." : hidden.pay ? "Intern." : "Paid a stipend: payslips are made as usual."}
+                </span>
+              </p>
+            </div>
+            {can("employees", "edit") && (
+              <div className="flex flex-wrap gap-2 shrink-0">
+                <Button asChild variant="outline" className="h-10 bg-background">
+                  <Link to="/employees/create" search={{ employeeId: employee._id }}>{info.ended || info.endingSoon ? "Extend" : "Change dates"}</Link>
+                </Button>
+                {confirmPermanent ? (
+                  <>
+                    <Button
+                      className="h-10"
+                      disabled={isUpdating}
+                      onClick={async () => {
+                        try {
+                          await updateEmployee({ id: employee._id, data: { isIntern: false } });
+                          setConfirmPermanent(false);
+                        } catch { /* toast already shown */ }
+                      }}
+                    >
+                      {isUpdating ? "Saving…" : "Yes, make permanent"}
+                    </Button>
+                    <Button variant="ghost" className="h-10" onClick={() => setConfirmPermanent(false)}>Cancel</Button>
+                  </>
+                ) : (
+                  <Button variant="outline" className="h-10 bg-background" onClick={() => setConfirmPermanent(true)}>
+                    Make permanent employee
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Tabs */}
       <div className="flex border-b border-border/40 px-2 overflow-x-auto scrollbar-none">
         {[
@@ -482,7 +552,9 @@ function EmployeeDetailsPage() {
                   {/* Opens the scan the employee uploaded. These two buttons had
                       no handler; now they are disabled when nothing is on file. */}
                   <div className="w-full grid grid-cols-2 gap-2 mt-5">
-                    {([["PAN", employee.panCardUrls], ["Aadhaar", employee.aadhaarCardUrls]] as const).map(([label, urls]) =>
+                    {hidden.ids ? (
+                      <p className="col-span-2 text-[12px] text-muted-foreground text-center">PAN and Aadhaar are hidden for your account.</p>
+                    ) : ([["PAN", employee.panCardUrls], ["Aadhaar", employee.aadhaarCardUrls]] as const).map(([label, urls]) =>
                       urls?.length ? (
                         <ActionButton
                           key={label}
@@ -505,7 +577,7 @@ function EmployeeDetailsPage() {
                         />
                       )
                     )}
-                    {can("employees", "edit") && (
+                    {can("employees", "edit") && !hidden.ids && (
                       <>
                         <IdDocumentUpload employeeId={employee._id} kind="panCard" label="PAN" onFile={!!employee.panCardUrls?.length} />
                         <IdDocumentUpload employeeId={employee._id} kind="aadhaarCard" label="Aadhaar" onFile={!!employee.aadhaarCardUrls?.length} />
@@ -523,7 +595,7 @@ function EmployeeDetailsPage() {
                   <div className="flex items-center justify-between mb-6 gap-2">
                     <div className="min-w-0">
                       <h4 className="text-[9px] font-bold opacity-70 uppercase tracking-widest mb-1 text-white">Annual CTC</h4>
-                      <div className="text-2xl font-bold tracking-tight truncate">{formatINR(employee.salary * 12)}</div>
+                      <div className="text-2xl font-bold tracking-tight truncate">{hidden.pay ? MASKED_MONEY : formatINR(employee.salary * 12)}</div>
                     </div>
                     <div className="h-10 w-10 rounded-xl bg-white/10 flex items-center justify-center backdrop-blur-md border border-white/10 shadow-inner shrink-0">
                       <CreditCard className="h-4 w-4 text-white" />
@@ -531,7 +603,7 @@ function EmployeeDetailsPage() {
                   </div>
                   <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white/5 border border-white/10 backdrop-blur-sm">
                     <span className="text-[9px] font-bold opacity-60 uppercase tracking-wider shrink-0">Monthly Base</span>
-                    <span className="text-xs font-semibold truncate min-w-0">{formatINRFull(employee.salary)}</span>
+                    <span className="text-xs font-semibold truncate min-w-0">{hidden.pay ? MASKED_MONEY : formatINRFull(employee.salary)}</span>
                   </div>
                 </CardContent>
               </Card>
@@ -658,6 +730,9 @@ function EmployeeDetailsPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="p-0">
+                  {hidden.pay ? (
+                    <p className="p-6 text-[13px] text-muted-foreground">Salary amounts are hidden for your account. Ask your company admin if you need them.</p>
+                  ) : (<>
                   <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-border/40">
                     <div className="p-6 space-y-4">
                       <div className="flex items-center gap-2 mb-2">
@@ -706,6 +781,7 @@ function EmployeeDetailsPage() {
                     <span className="text-[12px] font-bold text-primary uppercase tracking-widest shrink-0">Net Payable Salary</span>
                     <span className="text-xl font-black text-primary tracking-tight truncate min-w-0 text-right">{formatINRFull(netSalary)}</span>
                   </div>
+                  </>)}
                 </CardContent>
               </Card>
 
@@ -728,6 +804,9 @@ function EmployeeDetailsPage() {
                       ...(employee.panCardUrls || []).map((url, i, all) => ({ url, label: all.length > 1 ? `PAN card (${i === 0 ? "front" : "back"})` : "PAN card" })),
                       ...(employee.aadhaarCardUrls || []).map((url, i, all) => ({ url, label: all.length > 1 ? `Aadhaar card (${i === 0 ? "front" : "back"})` : "Aadhaar card" })),
                     ];
+                    if (hidden.ids) {
+                      return <p className="text-[12px] text-muted-foreground">PAN and Aadhaar are hidden for your account.</p>;
+                    }
                     if (docs.length === 0) {
                       return (
                         <p className="text-[12px] text-muted-foreground">
@@ -753,171 +832,8 @@ function EmployeeDetailsPage() {
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            className="space-y-6"
           >
-            {/* Quick Stats */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {[
-                { label: "Present Days", value: String(monthStats.present).padStart(2, "0"), icon: CalendarCheck, color: "text-success bg-success/10" },
-                { label: "Absent Days", value: String(monthStats.absent).padStart(2, "0"), icon: CalendarX, color: "text-red-500 bg-red-50" },
-                { label: "Half Days", value: String(monthStats.halfDay).padStart(2, "0"), icon: Clock, color: "text-amber-500 bg-amber-50" },
-                { label: "WFH Sessions", value: String(monthStats.wfh).padStart(2, "0"), icon: MapPin, color: "text-blue-500 bg-blue-50" },
-              ].map((stat, i) => (
-                <Card key={i} className="border-none shadow-elegant overflow-hidden group">
-                  <CardContent className="p-6 flex items-center justify-between">
-                    <div>
-                      <p className="text-xs font-medium text-muted-foreground mb-1 uppercase tracking-wider">{stat.label}</p>
-                      <h4 className="text-2xl font-semibold tracking-tight">{stat.value}</h4>
-                    </div>
-                    <div className={cn("h-10 w-10 rounded-xl flex items-center justify-center transition-transform group-hover:scale-110", stat.color)}>
-                      <stat.icon className="h-5 w-5" />
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Everyday Logs */}
-              <div className="lg:col-span-2">
-                <Card className="border-none shadow-elegant overflow-hidden h-full">
-                  <CardHeader className="border-b border-border/40 bg-muted/20 flex flex-row items-center justify-between">
-                    <div className="flex flex-col">
-                      <CardTitle className="text-sm font-bold flex items-center gap-2">
-                        <Clock className="h-4 w-4 text-primary" /> Daily Attendance Logs
-                      </CardTitle>
-                      <p className="text-[10px] text-muted-foreground font-medium mt-0.5">Track punch-in, breaks, and punch-out history.</p>
-                    </div>
-                    {/* START/END LUNCH used to sit here. The server takes the
-                        employee from the caller's own token, never the body,
-                        so those buttons tried to start the ADMIN's lunch.
-                        Corrections go through Attendance / regularization. */}
-                    <Badge variant="outline" className="bg-primary/5 text-primary h-7">{monthLabel}</Badge>
-                  </CardHeader>
-                  <CardContent className="p-0">
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-sm">
-                        <thead className="bg-muted/30 text-muted-foreground font-medium text-xs uppercase tracking-wider">
-                          <tr>
-                            <th className="px-6 py-4 text-left">Date</th>
-                            <th className="px-6 py-4 text-center">Punch In</th>
-                            <th className="px-6 py-4 text-center">Lunch</th>
-                            <th className="px-6 py-4 text-center">Punch Out</th>
-                            <th className="px-6 py-4 text-center">Duration</th>
-                            <th className="px-6 py-4 text-right">Status</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-border/40">
-                          {monthLogs.length === 0 && (
-                            <tr>
-                              <td colSpan={6} className="px-6 py-10 text-center text-xs font-medium text-muted-foreground">
-                                {attLoading ? "Loading attendance..." : `No attendance records for ${monthLabel}.`}
-                              </td>
-                            </tr>
-                          )}
-                          {monthLogs.map((log) => {
-                            const formatTime = (date?: string) => date ? new Date(date).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }) : "--";
-                            return (
-                              <tr
-                                key={log._id}
-                                onClick={() => { setSelectedLog(log); setShowAllSessions(false); }}
-                                className="hover:bg-primary/3 transition-colors group cursor-pointer"
-                              >
-                                <td className="px-6 py-4 font-medium text-foreground/80">{new Date(log.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</td>
-                                <td className="px-6 py-4 text-center text-muted-foreground font-medium text-xs">{formatTime(log.punchIn)}</td>
-                                <td className="px-6 py-4 text-center">
-                                  {log.lunchInTime ? (
-                                    <div className="flex flex-col items-center">
-                                      <span className="text-[9px] font-medium text-muted-foreground/60 uppercase tracking-tighter">IN: {formatTime(log.lunchInTime)}</span>
-                                      <span className="text-[9px] font-medium text-muted-foreground/60 uppercase tracking-tighter">OUT: {formatTime(log.lunchOutTime)}</span>
-                                    </div>
-                                  ) : (
-                                    <span className="text-muted-foreground/30">—</span>
-                                  )}
-                                </td>
-                                <td className="px-6 py-4 text-center text-muted-foreground font-medium text-xs">{formatTime(getDisplayPunchOut(log) ?? undefined)}</td>
-                                <td className="px-6 py-4 text-center">
-                                  <Badge variant="secondary" className="font-medium text-[9px] px-1.5 py-0 bg-muted/50 text-muted-foreground border-none">
-                                    {log.punchIn && getDisplayPunchOut(log) ? formatHm(workedMsOf(log, getDisplayPunchOut(log))) : "—"}
-                                  </Badge>
-                                </td>
-                                <td className="px-6 py-4 text-right">
-                                  <div className="flex items-center justify-end gap-1.5">
-                                    <span className={cn(
-                                      "inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wide",
-                                      statusClass(log.status)
-                                    )}>
-                                      {statusLabel(log.status)}
-                                    </span>
-                                    {/* Driven by the flag, not the status: a
-                                        remote day that fell short of the hours
-                                        bar is stored as 'half-day'. */}
-                                    {log.isWFH && (
-                                      <span
-                                        title="Worked from home — branch distance not checked, exempt from auto punch-out."
-                                        className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 px-1.5 py-0 text-[9px] font-bold text-indigo-600 dark:text-indigo-400"
-                                      >
-                                        <Home className="h-2.5 w-2.5" />
-                                        WFH
-                                      </span>
-                                    )}
-                                    {(() => {
-                                      const { icon: SourceIcon, label } = getSourceMeta(log);
-                                      return (
-                                        <span title={label} className="text-muted-foreground/50">
-                                          <SourceIcon className="h-3.5 w-3.5" />
-                                        </span>
-                                      );
-                                    })()}
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </CardContent>
-                </Card>
-              </div>
-
-              {/* Month Selector & Summary */}
-              <div className="space-y-6">
-                <Card className="border-none shadow-elegant">
-                  <CardHeader className="border-b border-border/40 bg-muted/20">
-                    <CardTitle className="text-sm font-bold">Month Selector</CardTitle>
-                  </CardHeader>
-                  <CardContent className="p-6">
-                    <div className="flex items-center justify-between mb-6">
-                      <Button variant="ghost" size="icon" className="rounded-xl h-10 w-10 border border-border/60" onClick={goToPrevMonth}>
-                        <ChevronLeft className="h-5 w-5" />
-                      </Button>
-                      <div className="text-center">
-                        <p className="text-lg font-bold">{monthLabel}</p>
-                        <p className="text-xs text-muted-foreground font-medium uppercase tracking-widest">{isCurrentMonth ? "Active Period" : "Selected Period"}</p>
-                      </div>
-                      <Button variant="ghost" size="icon" className="rounded-xl h-10 w-10 border border-border/60" onClick={goToNextMonth} disabled={isCurrentMonth}>
-                        <ChevronRight className="h-5 w-5" />
-                      </Button>
-                    </div>
-                    <div className="space-y-4 pt-4 border-t border-border/40">
-                      <div className="flex items-center justify-between text-sm">
-                        <span className="text-muted-foreground font-medium">Total Working Hours</span>
-                        <span className="font-bold text-primary">{totalWorkingHours}</span>
-                      </div>
-                      {/* It said "Estimated Net Salary" over the plain monthly
-                          base -- no deductions, no attendance. Payroll lives
-                          on the Salary page; this is only the base. */}
-                      <div className="flex items-center justify-between gap-2 text-sm">
-                        <span className="text-muted-foreground font-medium shrink-0">Monthly Salary</span>
-                        <span className="font-bold text-success truncate min-w-0">{formatINRFull(employee.salary)}</span>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-
-              </div>
-            </div>
+            <AttendanceMonth employeeId={employeeId} month={monthKey} onMonthChange={setMonthKey} />
           </motion.div>
         ) : (
           <motion.div
@@ -932,215 +848,6 @@ function EmployeeDetailsPage() {
         )}
       </AnimatePresence>
 
-      {/* Detailed Log Dialog */}
-      <Dialog open={!!selectedLog} onOpenChange={(o) => !o && setSelectedLog(null)}>
-        <DialogContent className="max-w-2xl p-0 overflow-hidden border-none shadow-2xl rounded-3xl max-h-[85vh]">
-          {selectedLog && (
-            <div className="flex flex-col bg-slate-50 min-h-[500px] max-h-[85vh]">
-              <DialogHeader className="bg-primary p-6 text-white shrink-0">
-                <div className="flex items-center justify-between">
-                  <DialogTitle className="text-xl font-bold">Attendance Detail</DialogTitle>
-                  <div className="flex items-center gap-2">
-                    {/* Gated on there being sessions, not on source === "lens".
-                        That source value is unreachable — BOTLens is retired and
-                        device punches write "biometric" — so this button never
-                        appeared on any modern record, and an admin could not open
-                        session details at all. */}
-                    {(selectedLog.shifts?.length ?? 0) > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAllSessions((v) => !v)}
-                        className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest text-white/80 hover:text-white bg-white/10 hover:bg-white/20 border border-white/20 rounded-full px-2.5 py-1 transition-colors"
-                      >
-                        <ListChecks className="h-3 w-3" />
-                        Session details
-                        <ChevronDown className={`h-3 w-3 transition-transform ${showAllSessions ? "rotate-180" : ""}`} />
-                      </button>
-                    )}
-                    <Badge className="bg-white/20 text-white border-white/30 uppercase tracking-widest">{new Date(selectedLog.date).toLocaleDateString()}</Badge>
-                  </div>
-                </div>
-                <DialogDescription className="text-white/70 text-xs font-medium">
-                  Viewing detailed punch-in and punch-out logs for this day.
-                </DialogDescription>
-              </DialogHeader>
-
-              <div className="p-8 space-y-8 overflow-y-auto flex-1 min-h-0">
-                {/* Login Timeline Item */}
-                <div className="relative pl-8 border-l-2 border-dashed border-primary/30">
-                  <div className="absolute -left-[9px] top-0 h-4 w-4 rounded-full bg-primary ring-4 ring-primary/10" />
-                  <div className="flex flex-col md:flex-row gap-6">
-                    <div className="flex-1 space-y-3">
-                      <div className="flex items-center gap-2">
-                        <UserCheck className="h-4 w-4 text-primary" />
-                        <h4 className="font-semibold text-primary uppercase tracking-wider text-[10px]">Step 1: Punch In (Login)</h4>
-                      </div>
-                      <div className="bg-card p-4 rounded-2xl shadow-sm border border-border/40">
-                        <div className="flex items-center justify-between mb-2">
-                          <div className="flex items-center gap-2">
-                            <Clock className="h-4 w-4 text-muted-foreground" />
-                            <span className="text-lg font-semibold">{selectedLog.punchIn ? new Date(selectedLog.punchIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }) : "--"}</span>
-                          </div>
-                          <Badge variant="outline" className="text-[10px] bg-primary/5 text-primary border-primary/20">ENTRY</Badge>
-                        </div>
-                        <div className="flex items-start gap-2 text-sm text-muted-foreground">
-                          <MapPin className="h-4 w-4 shrink-0 mt-0.5" />
-                          <span>{typeof selectedLog.punchInLocation === 'string' ? selectedLog.punchInLocation : "Location data not captured"}</span>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex flex-col items-center gap-2">
-                      <div className="w-32 h-32 rounded-xl overflow-hidden shadow-md border border-border/50 bg-card flex items-center justify-center transition-transform hover:scale-105">
-                        {selectedLog.punchInPhoto ? (
-                          <img src={selectedLog.punchInPhoto} alt="Login Selfie" className="w-full h-full object-cover" />
-                        ) : (
-                          <div className="flex flex-col items-center text-muted-foreground/30">
-                            <User className="h-8 w-8 mb-1" />
-                            <span className="text-[10px]">No Photo</span>
-                          </div>
-                        )}
-                      </div>
-                      <span className="text-[10px] font-semibold text-muted-foreground uppercase">Punch In Photo</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* All Sessions (every BOTLens/camera-detected punch in/out for the day) */}
-                <AnimatePresence>
-                  {showAllSessions && (
-                    <motion.div
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: "auto" }}
-                      exit={{ opacity: 0, height: 0 }}
-                      transition={{ duration: 0.25 }}
-                      className="overflow-hidden"
-                    >
-                      <div className="bg-card p-4 rounded-2xl shadow-sm border border-border/40">
-                        <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider block mb-2">
-                          All Sessions Today ({selectedLog.shifts?.length ?? 0})
-                        </span>
-                        <div className="max-h-56 overflow-y-auto pr-1 space-y-2">
-                          {(selectedLog.shifts ?? []).map((shift, i) => (
-                            <div
-                              key={i}
-                              className="flex items-center justify-between p-2.5 bg-slate-50 rounded-lg border border-border/40 text-xs"
-                            >
-                              <span className="text-muted-foreground font-semibold w-10">#{i + 1}</span>
-                              <div className="flex items-center gap-1.5 font-semibold">
-                                <span className="text-emerald-600">
-                                  {shift.punchIn ? new Date(shift.punchIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }) : "--"}
-                                </span>
-                                <span className="text-muted-foreground/50">→</span>
-                                <span className="text-rose-500">
-                                  {shift.punchOut ? new Date(shift.punchOut).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }) : "Still In"}
-                                </span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-
-                {/* Lunch In Timeline Item */}
-                {selectedLog.lunchInTime && (
-                  <div className="relative pl-8 border-l-2 border-dashed border-amber-300">
-                    <div className="absolute -left-[9px] top-0 h-4 w-4 rounded-full bg-amber-500 ring-4 ring-amber-500/10" />
-                    <div className="space-y-3">
-                      <div className="flex items-center gap-2">
-                        <Utensils className="h-4 w-4 text-amber-500" />
-                        <h4 className="font-semibold text-amber-600 uppercase tracking-wider text-[10px]">Step 2: Lunch Break In</h4>
-                      </div>
-                      <div className="bg-card p-4 rounded-2xl shadow-sm border border-border/40 border-l-4 border-l-amber-500">
-                        <div className="flex items-center gap-2 mb-2">
-                          <Clock className="h-4 w-4 text-muted-foreground" />
-                          <span className="text-lg font-semibold">{new Date(selectedLog.lunchInTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })}</span>
-                        </div>
-                        <div className="flex items-start gap-2 text-sm text-muted-foreground">
-                          <MapPin className="h-4 w-4 shrink-0 mt-0.5" />
-                          <span>{typeof selectedLog.lunchInLocation === 'string' ? selectedLog.lunchInLocation : "Location data not captured"}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Lunch Out Timeline Item */}
-                {selectedLog.lunchOutTime && (
-                  <div className="relative pl-8 border-l-2 border-dashed border-amber-300">
-                    <div className="absolute -left-[9px] top-0 h-4 w-4 rounded-full bg-amber-400 ring-4 ring-amber-400/10" />
-                    <div className="space-y-3">
-                      <div className="flex items-center gap-2">
-                        <Utensils className="h-4 w-4 text-amber-400" />
-                        <h4 className="font-semibold text-amber-500 uppercase tracking-wider text-[10px]">Step 3: Lunch Break Out</h4>
-                      </div>
-                      <div className="bg-card p-4 rounded-2xl shadow-sm border border-border/40 border-l-4 border-l-amber-400">
-                        <div className="flex items-center gap-2 mb-2">
-                          <Clock className="h-4 w-4 text-muted-foreground" />
-                          <span className="text-lg font-semibold">{new Date(selectedLog.lunchOutTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })}</span>
-                        </div>
-                        <div className="flex items-start gap-2 text-sm text-muted-foreground">
-                          <MapPin className="h-4 w-4 shrink-0 mt-0.5" />
-                          <span>{typeof selectedLog.lunchOutLocation === 'string' ? selectedLog.lunchOutLocation : "Location data not captured"}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Logout Timeline Item */}
-                <div className="relative pl-8 border-l-2 border-dashed border-slate-300">
-                  <div className="absolute -left-[9px] top-0 h-4 w-4 rounded-full bg-slate-500 ring-4 ring-slate-100" />
-                  <div className="flex flex-col md:flex-row gap-6">
-                    <div className="flex-1 space-y-3">
-                      <div className="flex items-center gap-2">
-                        <UserMinus className="h-4 w-4 text-slate-500" />
-                        <h4 className="font-semibold text-slate-500 uppercase tracking-wider text-[10px]">Step 4: Punch Out (Logout)</h4>
-                      </div>
-                      <div className="bg-card p-4 rounded-2xl shadow-sm border border-border/40">
-                        <div className="flex items-center justify-between mb-2">
-                          <div className="flex items-center gap-2">
-                            <Clock className="h-4 w-4 text-muted-foreground" />
-                            <span className="text-lg font-semibold">{getDisplayPunchOut(selectedLog) ? new Date(getDisplayPunchOut(selectedLog)!).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }) : "Still at Office"}</span>
-                          </div>
-                          <Badge variant="outline" className="text-[10px] bg-slate-50 text-slate-500 border-slate-200">EXIT</Badge>
-                        </div>
-                        <div className="flex items-start gap-2 text-sm text-muted-foreground">
-                          <MapPin className="h-4 w-4 shrink-0 mt-0.5" />
-                          <span>{typeof selectedLog.punchOutLocation === 'string' ? selectedLog.punchOutLocation : "Location data pending"}</span>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex flex-col items-center gap-2">
-                      <div className="w-32 h-32 rounded-xl overflow-hidden shadow-md border border-border/50 bg-card flex items-center justify-center transition-transform hover:scale-105">
-                        {selectedLog.punchOutPhoto && getDisplayPunchOut(selectedLog) ? (
-                          <img src={selectedLog.punchOutPhoto} alt="Logout Selfie" className="w-full h-full object-cover" />
-                        ) : (
-                          <div className="flex flex-col items-center text-muted-foreground/30">
-                            <User className="h-8 w-8 mb-1" />
-                            <span className="text-[10px]">No Photo</span>
-                          </div>
-                        )}
-                      </div>
-                      <span className="text-[10px] font-semibold text-muted-foreground uppercase">Punch Out Photo</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-auto shrink-0 bg-card p-6 border-t border-border/40 flex justify-end">
-                <ActionButton
-                  variant="view"
-                  showLabel
-                  label="Close Details"
-                  onClick={() => setSelectedLog(null)}
-                />
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

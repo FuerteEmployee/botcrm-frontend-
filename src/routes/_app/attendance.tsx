@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo, useState, useEffect } from "react";
 import { z } from "zod";
 import { useQuery } from "@tanstack/react-query";
@@ -30,8 +30,9 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { statusLabel, statusClass } from "@/lib/attendance-status";
-import { useAttendanceService, useAttendanceStats, useAbsentToday, usePunchLog, type AttendanceRecord, type AttendanceEdit, type AttendanceSession, type PunchLogTap } from "@/services/attendance-service";
+import { useAttendanceService, useAttendanceStats, useAbsentToday, useOffDay, usePunchLog, type AttendanceRecord, type AttendanceEdit, type AttendanceSession, type PunchLogTap } from "@/services/attendance-service";
 import { CorrectionReviewDialog } from "@/components/attendance/attendance-corrections-panel";
+import { AttendanceDaySheet, WfhMark, ProvisionalOutTag, fmtClock, fmtDay } from "@/components/attendance/attendance-day-sheet";
 import type { Regularization } from "@/services/regularization-service";
 import { useGeofenceMode } from "@/services/geofence-service";
 import {
@@ -59,6 +60,9 @@ import { usePermission } from "@/hooks/use-permission";
 
 const attendanceSearchSchema = z.object({
   status: z.string().optional(),
+  // Opened from an employee's month view: that day, that person.
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().catch(undefined),
+  q: z.string().optional().catch(undefined),
 });
 
 // Every raw tap the terminal reported for one employee on one day.
@@ -69,12 +73,6 @@ const attendanceSearchSchema = z.object({
 // the rest are visible. Rejected taps are shown too, greyed out with a reason:
 // a debounced double-press is the usual answer to "I tapped and it didn't
 // count", and hiding it would defeat the point of the list.
-const TAP_LABELS: Record<string, string> = {
-  "punch-in": "Punch in",
-  "lunch-in": "Lunch break starts",
-  "lunch-out": "Back from lunch",
-  "punch-out": "Punch out",
-};
 
 // ─── IST display helpers ─────────────────────────────────────────────────────
 //
@@ -91,21 +89,7 @@ const TAP_LABELS: Record<string, string> = {
 const IST_TZ = "Asia/Kolkata";
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
-/** "09:31 AM" for a real instant, in IST. "" when there is none. */
-function fmtClock(value?: string | null): string {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString("en-US", { timeZone: IST_TZ, hour: "2-digit", minute: "2-digit", hour12: true });
-}
 
-/** "25 Sep 2026" for a real instant (or a YYYY-MM-DD key), in IST. */
-function fmtDay(value?: string | null): string {
-  if (!value) return "";
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00+05:30`) : new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString("en-GB", { timeZone: IST_TZ, day: "numeric", month: "short", year: "numeric" });
-}
 
 /** A datetime-local value ("YYYY-MM-DDTHH:mm") as IST wall clock -- how the server parses it. */
 function toISTInput(value?: string | null): string {
@@ -160,56 +144,6 @@ function editProblem(f: EditTimes, orig: EditTimes, dayKey: string, overnight: b
   return null;
 }
 
-function RawTapList({ taps, isLoading }: { taps: PunchLogTap[]; isLoading: boolean }) {
-  const counted = taps.filter((t) => !t.discarded);
-
-  return (
-    <Card className="p-4 bg-muted/20 border-border/40 rounded-2xl shadow-none space-y-3">
-      <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground/60 flex items-center gap-1.5">
-        <Fingerprint className="h-3 w-3" /> Device Taps ({counted.length}
-        {taps.length !== counted.length ? ` + ${taps.length - counted.length} ignored` : ""})
-      </p>
-
-      {isLoading ? (
-        <p className="text-[12px] text-muted-foreground">Loading taps…</p>
-      ) : taps.length === 0 ? (
-        <p className="text-[12px] text-muted-foreground">
-          No raw taps recorded for this day. Records created before tap logging was enabled only
-          store the derived punch times.
-        </p>
-      ) : (
-        <div className="space-y-1.5">
-          {taps.map((t) => (
-            <div
-              key={t._id}
-              className={cn(
-                "flex items-center justify-between gap-3 rounded-lg px-3 py-1.5 border text-[12px]",
-                t.discarded
-                  ? "bg-background/30 border-border/30 opacity-60"
-                  : "bg-background/60 border-border/40",
-              )}
-            >
-              <span className={cn("font-mono font-bold", t.discarded && "line-through")}>
-                {fmtClock(t.deviceTime)}
-              </span>
-              <span className="flex-1 text-right font-sans text-[10px] font-bold uppercase tracking-wider">
-                {t.discarded ? (
-                  <span className="text-muted-foreground">
-                    {t.discardReason === "debounced" ? "Ignored — double tap" : `Ignored — ${t.discardReason}`}
-                  </span>
-                ) : t.derivedAction ? (
-                  <span className="text-primary">{TAP_LABELS[t.derivedAction] ?? t.derivedAction}</span>
-                ) : (
-                  <span className="text-muted-foreground/60">Extra tap</span>
-                )}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-    </Card>
-  );
-}
 
 export const Route = createFileRoute("/_app/attendance")({
   validateSearch: (search) => attendanceSearchSchema.parse(search),
@@ -316,38 +250,7 @@ function Pagination({
  * punch-out, and an admin reviewing a day with no distance on it needs to know
  * that was intended rather than a tracking failure.
  */
-function WfhMark({ record, size = "sm", statusSaysWfh = false }: { record: { isWFH?: boolean }; size?: "sm" | "md"; statusSaysWfh?: boolean }) {
-  // The status badge already reads "WFH" on a full remote day; a second chip
-  // beside it said the same thing twice (owner, 17 Dec 2026).
-  if (!record?.isWFH || statusSaysWfh) return null;
-  return (
-    <Badge
-      variant="outline"
-      title="Worked from home — branch distance not checked, and exempt from auto punch-out for this day."
-      className={cn(
-        "border-transparent bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 font-bold rounded-full inline-flex items-center gap-1",
-        size === "md" ? "text-[10px] px-2.5 py-1" : "text-[9px] px-1.5 py-0"
-      )}
-    >
-      <Home className={size === "md" ? "h-3 w-3" : "h-2.5 w-2.5"} />
-      WFH
-    </Badge>
-  );
-}
 
-// Next to a punch-out a machine or the face kiosk recorded today: shown, but
-// not yet final, because a device cannot tell a lunch exit from going home.
-function ProvisionalOutTag() {
-  return (
-    <Badge
-      variant="outline"
-      title="Recorded by a machine or the face kiosk, which cannot tell a lunch break from leaving for the day. It becomes final when the day ends, or is replaced if they punch in again."
-      className="ml-1.5 align-middle border-transparent bg-warning/15 text-warning-foreground font-bold rounded-full text-[9px] px-1.5 py-0 font-sans"
-    >
-      may be lunch
-    </Badge>
-  );
-}
 
 // ─── Page Size Constants ─────────────────────────────────────────────────────
 const PAGE_SIZE = 10;
@@ -358,11 +261,35 @@ const CARD_PAGE_SIZE = 12;
 // on the test tenant, and growing every day) and filter by date in the browser.
 const RECENT_DAYS = 31;
 
+/**
+ * The employee's name, opening their profile on this day's month: every day,
+ * request and decision for that month, for checking before payroll.
+ */
+function ProfileName({ t, className }: { t: AttendanceRecord; className?: string }) {
+  const { can } = usePermission();
+  const name = t.employeeId?.name || "Unknown";
+  const id = t.employeeId?._id;
+  if (!id || !can("employees", "view")) return <span className={className}>{name}</span>;
+  return (
+    <Link
+      to="/employees/$employeeId"
+      params={{ employeeId: id }}
+      search={{ tab: "attendance", month: t.date ? toISTDateKey(t.date).slice(0, 7) : undefined }}
+      onClick={(e) => e.stopPropagation()}
+      title={`Open ${name}'s attendance for the month`}
+      className={cn("hover:text-primary hover:underline underline-offset-2", className)}
+    >
+      {name}
+    </Link>
+  );
+}
+
 function AttendancePage() {
   // Default date filter = today (IST — matches how the backend keys each
   // attendance record's `date`, regardless of the browser's own timezone)
   const todayStr = toISTDateKey(new Date());
-  const [dateFilter, setDateFilter] = useState<string>(todayStr);
+  const initialSearch = Route.useSearch();
+  const [dateFilter, setDateFilter] = useState<string>(initialSearch.date || todayStr);
   const rangeStart = dateFilter || addDaysKey(todayStr, -(RECENT_DAYS - 1));
   const rangeEnd = dateFilter || todayStr;
   const {
@@ -373,7 +300,7 @@ function AttendancePage() {
   const [tab, setTab] = useState<string>(status || "all");
   const [shiftFilter, setShiftFilter] = useState<string>("all");
   const [branchFilter, setBranchFilter] = useState<string>("all");
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(initialSearch.q || "");
   const [remarkOpenId, setRemarkOpenId] = useState<string | null>(null);
   const [remarkText, setRemarkText] = useState("");
   const { defaultLayout, updateDefaultLayout } = useLayoutSettings();
@@ -407,6 +334,8 @@ function AttendancePage() {
   const statsDate = dateFilter && dateFilter !== todayStr ? dateFilter : undefined;
   const { stats } = useAttendanceStats(statsDate);
   const { absentees } = useAbsentToday(statsDate);
+  // Weekly off, holiday and leave for the same day: listed as such, never absent.
+  const offDay = useOffDay(statsDate);
   const dayWord = statsDate ? `on ${fmtDay(statsDate)}` : "Today";
   const { regularizations, submitRegularization, approveRegularization, rejectRegularization, isSubmitting } = useRegularizationService();
   const { shifts } = useShiftService();
@@ -612,6 +541,7 @@ function AttendancePage() {
   // A row made from today's absentee list, not a stored attendance record. It
   // has no id the server knows, so it gets no edit/remark/detail actions.
   const isVirtualAbsent = (t: AttendanceRecord) => (t as { virtualAbsent?: boolean }).virtualAbsent === true;
+  const offLabelOf = (t: AttendanceRecord) => (t as { offLabel?: string }).offLabel;
 
   // Ticks once a minute so "hours so far" moves while the page is open.
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -733,20 +663,28 @@ function AttendancePage() {
   // chip and the card agree, and leave, weekly offs and holidays are already
   // excluded. For the one day picked (or today); not in the 31-day range view.
   const listWithAbsent = useMemo(() => {
-    if (!dateFilter || absentees.length === 0) return list;
+    const off = [
+      ...offDay.weeklyOff.map((e) => ({ e, status: "weekly-off", label: "Weekly off" })),
+      ...offDay.holiday.map((e) => ({ e, status: "holiday", label: offDay.holidayName ? `Holiday: ${offDay.holidayName}` : "Holiday" })),
+      ...offDay.onLeave.map((e) => ({ e, status: "on-leave", label: e.leavePortion && e.leavePortion !== "full" ? "On leave (half day)" : "On leave" })),
+    ];
+    if (!dateFilter || (absentees.length === 0 && off.length === 0)) return list;
     const inList = new Set(list.filter((t) => !!t.date && toISTDateKey(t.date) === dateFilter).map((t) => t.employeeId?._id));
-    const rows = absentees
-      .filter((e) => !inList.has(e._id))
-      .map((e) => ({
-        _id: `absent-${e._id}`,
-        employeeId: { _id: e._id, name: e.name, phone: e.phone, shiftId: e.shiftId, branchId: e.branchId },
-        date: `${dateFilter}T00:00:00+05:30`,
-        status: "absent",
-        virtualAbsent: true,
-      }) as unknown as AttendanceRecord);
+    const virtualRow = (e: { _id: string; name: string; phone: string; shiftId?: unknown; branchId?: unknown }, status: string, offLabel?: string) => ({
+      _id: `${status}-${e._id}`,
+      employeeId: { _id: e._id, name: e.name, phone: e.phone, shiftId: e.shiftId, branchId: e.branchId },
+      date: `${dateFilter}T00:00:00+05:30`,
+      status,
+      virtualAbsent: true,
+      offLabel,
+    }) as unknown as AttendanceRecord;
+    const rows = [
+      ...absentees.filter((e) => !inList.has(e._id)).map((e) => virtualRow(e, "absent")),
+      ...off.filter(({ e }) => !inList.has(e._id)).map(({ e, status, label }) => virtualRow(e, status, label)),
+    ];
     return [...list, ...rows];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [list, absentees, dateFilter, todayStr]);
+  }, [list, absentees, offDay.weeklyOff, offDay.holiday, offDay.onLeave, offDay.holidayName, dateFilter, todayStr]);
 
   // Everything EXCEPT the status filter. Split out so the status chips can show
   // counts for the day and filters actually in view -- counting the whole list
@@ -774,6 +712,8 @@ function AttendancePage() {
     // to present/half-day and keeps the fact in `wasLate`, so matching the
     // status alone dropped every late arrival from this chip once they went home.
     if (status === "late") return t.status === "late" || !!t.wasLate;
+    // Weekly off, holiday and leave: listed so nobody reads them as missing.
+    if (status === "off") return ["weekly-off", "holiday", "on-leave"].includes(t.status as string);
     // Full Day / Half Day / Absent are verdicts on a finished day. Matching the
     // stored status too counted everyone still at work (stored 'present' at
     // punch-in) as a Full Day.
@@ -793,6 +733,7 @@ function AttendancePage() {
     { id: "late", label: "Late" },
     { id: "absent", label: "Absent" },
     { id: "wfh", label: "WFH" },
+    { id: "off", label: "Off / Leave" },
     // Only rendered when there is one: a day nobody could grade needs a person.
     { id: "needs_review", label: "Needs review" },
   ] as const;
@@ -856,53 +797,9 @@ function AttendancePage() {
   // Read through to the list, so the open sheet shows the saved values after
   // an edit instead of the snapshot taken when it was opened.
   const detailRecord = detailSnap ? (list.find((r) => r._id === detailSnap._id) ?? detailSnap) : null;
-  const [showAllSessions, setShowAllSessions] = useState(false);
   const [absentTarget, setAbsentTarget] = useState<{ employeeId: string; name: string; date: string } | null>(null);
   const [reviewTarget, setReviewTarget] = useState<Regularization | null>(null);
 
-  // Raw device taps for whichever detail sheet is open. Fetched at this level,
-  // not inside the panel, so the button can key off taps actually existing.
-  // The record's `source` is the wrong signal: it records which channel
-  // CREATED the day, so a day opened on the app and later tapped on the
-  // terminal reads as 'app' and hid the list for exactly the mixed case where
-  // it matters most.
-  const { taps: detailTaps, isLoading: detailTapsLoading } = usePunchLog(
-    detailRecord?.employeeId?._id,
-    detailRecord ? toISTDateKey(new Date(detailRecord.date)) : undefined,
-    !!detailRecord,
-  );
-  // Everything the detail sheet derives from the open record. Declared here,
-  // beside detailRecord, so the blocks below can never reference it earlier
-  // than it exists.
-  // Which session's auto punch-out is expanded in the detail sheet. Null means
-  // none picked yet; a single-exit day ignores it and stays open.
-  const [focusedExit, setFocusedExit] = useState<number | null>(null);
-
-  const detail = useMemo(() => {
-    if (!detailRecord) return null;
-
-    // Session 1 is ALSO the root punchIn/punchOut, so reading both would
-    // double-count. shifts[] is authoritative whenever it is populated.
-    const sessions: AttendanceSession[] =
-      detailRecord.shifts && detailRecord.shifts.length > 0
-        ? detailRecord.shifts
-        : detailRecord.punchIn
-          ? [{ punchIn: detailRecord.punchIn, punchOut: detailRecord.punchOut, punchInSource: detailRecord.source }]
-          : [];
-
-    const shiftRef = detailRecord.employeeId?.shiftId;
-    const shift = shiftRef
-      ? shifts.find((sh) => sh._id === (typeof shiftRef === "string" ? shiftRef : shiftRef._id)) || shiftRef
-      : null;
-
-    return {
-      sessions,
-      shift,
-      // Same two settings the server grades with (Settings.attendance).
-      lunchMins: Number(appSettings?.attendance?.minLunch ?? 30),
-      graceMins: Number(appSettings?.attendance?.lateGrace ?? 0),
-    };
-  }, [detailRecord, shifts, appSettings]);
 
   // Reverting an auto punch-out is confirmed rather than immediate: it changes
   // a stored day and, on reopen, puts somebody back on duty.
@@ -1220,7 +1117,7 @@ function AttendancePage() {
                   {paginatedCards.map((t) => (
               <GridCard
                 key={t._id}
-                title={t.employeeId?.name || "Unknown"}
+                title={<ProfileName t={t} />}
                 subtitle={(() => {
                   const shift = getShiftLabel(t);
                   const dateStr = fmtDay(t.date);
@@ -1281,7 +1178,7 @@ function AttendancePage() {
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      <DropdownMenuItem onClick={() => { setDetailRecord(t); setShowAllSessions(false); }}>View Details</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => { setDetailRecord(t); }}>View Details</DropdownMenuItem>
                       <DropdownMenuItem onClick={() => openEdit(t)}>Edit Punch</DropdownMenuItem>
                       <DropdownMenuItem onClick={() => { setRemarkOpenId(t._id); setRemarkText(t.remarks || ""); }}>Add Remark</DropdownMenuItem>
                       {t.status !== "absent" && (
@@ -1332,7 +1229,7 @@ function AttendancePage() {
                   <MapPin className="h-3 w-3 text-primary/40" />
                   {t.punchInLocation && typeof t.punchInLocation === 'object'
                     ? `${t.punchInLocation.lat?.toFixed(4)}, ${t.punchInLocation.lng?.toFixed(4)}`
-                    : (t.punchInLocation || (isVirtualAbsent(t) ? "Not punched in today" : "No location data"))}
+                    : (t.punchInLocation || (isVirtualAbsent(t) ? (offLabelOf(t) || "Not punched in today") : "No location data"))}
                 </div>
               </GridCard>
             ))}
@@ -1386,7 +1283,7 @@ function AttendancePage() {
                         )}
                       </Avatar>
                       <div className="flex flex-col">
-                        <span className="font-bold text-[13px] text-foreground leading-tight">{t.employeeId?.name}</span>
+                        <ProfileName t={t} className="font-bold text-[13px] text-foreground leading-tight" />
                         <span className="text-[11px] text-muted-foreground mt-0.5 hidden sm:block">{t.employeeId?.phone}</span>
                       </div>
                     </div>
@@ -1496,7 +1393,7 @@ function AttendancePage() {
                   </DataTableCell>
                   <DataTableCell isLast>
                     {isVirtualAbsent(t) ? (
-                      <span className="block text-right text-[12px] text-muted-foreground/60">Not punched in</span>
+                      <span className="block text-right text-[12px] text-muted-foreground/60">{offLabelOf(t) || "Not punched in"}</span>
                     ) : isMobile ? (
                       // One 40px menu instead of four buttons, which on a phone
                       // were wider than the rest of the row put together.
@@ -1507,7 +1404,7 @@ function AttendancePage() {
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
-                          <DropdownMenuItem className="min-h-10" onClick={() => { setDetailRecord(t); setShowAllSessions(false); }}>View Details</DropdownMenuItem>
+                          <DropdownMenuItem className="min-h-10" onClick={() => { setDetailRecord(t); }}>View Details</DropdownMenuItem>
                           {canEdit && <DropdownMenuItem className="min-h-10" onClick={() => openEdit(t)}>Edit Punch</DropdownMenuItem>}
                           {canEdit && <DropdownMenuItem className="min-h-10" onClick={() => { setRemarkOpenId(t._id); setRemarkText(t.remarks || ""); }}>Add Remark</DropdownMenuItem>}
                           {canEdit && t.status !== "absent" && (
@@ -1522,7 +1419,7 @@ function AttendancePage() {
                         tooltip="View Details"
                         aria-label={`View ${t.employeeId?.name || "day"} details`}
                         className="h-9 w-9"
-                        onClick={() => { setDetailRecord(t); setShowAllSessions(false); }}
+                        onClick={() => { setDetailRecord(t); }}
                       />
                       {canEdit && (
                       <ActionButton
@@ -2008,198 +1905,13 @@ function AttendancePage() {
         </DialogContent>
       </Dialog>
 
-      <Sheet open={!!detailRecord} onOpenChange={(o) => !o && setDetailRecord(null)}>
-        <SheetContent className="sm:max-w-lg w-full p-0 border-l border-border/40">
-          {detailRecord && (
-            <div className="h-full flex flex-col">
-              <SheetHeader className="p-6 pb-4 pr-12 border-b border-border/40">
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        "capitalize text-[10px] font-black px-3 py-1 rounded-full border-transparent",
-                        getDisplayStatus(detailRecord) === "on-duty" ? "bg-blue-500/10 text-blue-600" :
-                          statusClass(detailRecord.status)
-                      )}
-                    >
-                      {getDisplayStatus(detailRecord) === "on-duty" ? "On Duty" : statusLabel(detailRecord.status)}
-                    </Badge>
-                    <WfhMark record={detailRecord} size="md" statusSaysWfh={getDisplayStatus(detailRecord) !== "on-duty" && detailRecord.status === "wfh"} />
-                    {(() => {
-                      const { icon: SourceIcon, label } = getSourceMeta(detailRecord);
-                      return (
-                        <span title={label} className="text-muted-foreground/60">
-                          <SourceIcon className="h-4 w-4" />
-                        </span>
-                      );
-                    })()}
-                    {detailTaps.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAllSessions((v) => !v)}
-                        className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest text-primary/80 hover:text-primary bg-primary/5 hover:bg-primary/10 border border-primary/20 rounded-full px-2.5 py-1 transition-colors"
-                      >
-                        <ListChecks className="h-3 w-3" />
-                        Raw Taps
-                        <ChevronDown className={`h-3 w-3 transition-transform ${showAllSessions ? "rotate-180" : ""}`} />
-                      </button>
-                    )}
-                  </div>
-                  <span className="text-[11px] text-muted-foreground font-medium">{fmtDay(detailRecord.date)}</span>
-                </div>
-                <SheetTitle className="text-xl font-black tracking-tight">{detailRecord.employeeId?.name}</SheetTitle>
-                <SheetDescription className="text-sm font-medium">{detailRecord.employeeId?.phone}</SheetDescription>
-              </SheetHeader>
-              <div className="flex-1 overflow-y-auto p-6 space-y-6">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-2">
-                    <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground/60">Punch In</p>
-                    <div className="h-28 rounded-xl overflow-hidden bg-muted/30 border border-border/40 flex items-center justify-center">
-                      {inPhoto(detailRecord) ? (
-                        <img src={inPhoto(detailRecord)} alt="Punch in selfie" className="h-full w-full object-cover" />
-                      ) : (
-                        <span className="text-[11px] text-muted-foreground">No photo</span>
-                      )}
-                    </div>
-                    <p className="text-[13px] font-mono font-bold text-foreground">
-                      {detailRecord.punchIn ? fmtClock(detailRecord.punchIn) : "—"}
-                    </p>
-                    <p className="text-[11px] text-muted-foreground flex items-center gap-1">
-                      <MapPin className="h-3 w-3 shrink-0" />
-                      <span className="truncate">
-                        {detailRecord.punchInLocation && typeof detailRecord.punchInLocation === "object"
-                          ? `${(detailRecord.punchInLocation as any).lat?.toFixed(4)}, ${(detailRecord.punchInLocation as any).lng?.toFixed(4)}`
-                          : (detailRecord.punchInLocation || "No location data")}
-                      </span>
-                    </p>
-                    {detailRecord.punchInDistance != null && detailRecord.punchInDistance > 150 && (
-                      <Badge variant="outline" className="bg-amber-500/10 text-amber-700 border-amber-200 text-[9px] gap-1 py-0 px-1.5 font-bold">
-                        <ShieldAlert className="h-3 w-3" /> Geo Violation ({detailRecord.punchInDistance}m)
-                      </Badge>
-                    )}
-                  </div>
-                  <div className="space-y-2">
-                    <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground/60">Punch Out</p>
-                    <div className="h-28 rounded-xl overflow-hidden bg-muted/30 border border-border/40 flex items-center justify-center">
-                      {outPhoto(detailRecord) ? (
-                        <img src={outPhoto(detailRecord)} alt="Punch out selfie" className="h-full w-full object-cover" />
-                      ) : (
-                        <span className="text-[11px] text-muted-foreground">No photo</span>
-                      )}
-                    </div>
-                    <p className="text-[13px] font-mono font-bold text-foreground">
-                      {getDisplayPunchOut(detailRecord) ? fmtClock(getDisplayPunchOut(detailRecord)) : "—"}
-                      {isProvisionalOut(detailRecord) && <ProvisionalOutTag />}
-                    </p>
-                    <p className="text-[11px] text-muted-foreground flex items-center gap-1">
-                      <MapPin className="h-3 w-3 shrink-0" />
-                      <span className="truncate">
-                        {detailRecord.punchOutLocation && typeof detailRecord.punchOutLocation === "object"
-                          ? `${(detailRecord.punchOutLocation as any).lat?.toFixed(4)}, ${(detailRecord.punchOutLocation as any).lng?.toFixed(4)}`
-                          : (detailRecord.punchOutLocation || "No location data")}
-                      </span>
-                    </p>
-                    {detailRecord.punchOutDistance != null && detailRecord.punchOutDistance > 150 && (
-                      <Badge variant="outline" className="bg-amber-500/10 text-amber-700 border-amber-200 text-[9px] gap-1 py-0 px-1.5 font-bold">
-                        <ShieldAlert className="h-3 w-3" /> Geo Violation ({detailRecord.punchOutDistance}m)
-                      </Badge>
-                    )}
-                  </div>
-                </div>
-
-                <Card className="p-4 bg-muted/20 border-border/40 rounded-2xl shadow-none space-y-2">
-                  <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground/60">Lunch Break</p>
-                  <div className="flex items-center justify-between text-[13px] font-mono font-bold text-foreground">
-                    <span>{getDisplayLunchIn(detailRecord) ? fmtClock(getDisplayLunchIn(detailRecord)) : "—"}</span>
-                    <span className="text-muted-foreground font-sans font-normal text-[11px]">to</span>
-                    <span>{getDisplayLunchOut(detailRecord) ? fmtClock(getDisplayLunchOut(detailRecord)) : "—"}</span>
-                  </div>
-                  {getDisplayLunchIn(detailRecord) && getDisplayLunchOut(detailRecord) && (() => {
-                    const mins = Math.round((new Date(getDisplayLunchOut(detailRecord)!).getTime() - new Date(getDisplayLunchIn(detailRecord)!).getTime()) / 60000);
-                    return mins > maxLunchMinutes ? (
-                      <Badge variant="outline" className="bg-destructive/10 text-destructive border-destructive/20 text-[9px] gap-1 py-0 px-1.5 font-bold">
-                        <ShieldAlert className="h-3 w-3" /> Lunch overrun ({mins}m over {maxLunchMinutes}m limit)
-                      </Badge>
-                    ) : null;
-                  })()}
-                </Card>
-
-                {/* Every session, each END tagged with the channel that
-                    reported it -- in on the phone, out on the machine. */}
-                {detail && detail.sessions.length > 0 && (
-                  <SessionTimeline
-                    sessions={detail.sessions}
-                    totalWorkMs={detailRecord.totalWorkMs}
-                    onAutoExitClick={(i) => {
-                      setFocusedExit(i);
-                      // The card can sit below the fold on a long day, so
-                      // opening it is not enough -- it has to be brought into
-                      // view or the click looks like it did nothing.
-                      requestAnimationFrame(() => {
-                        document
-                          .getElementById(`auto-exit-${i}`)
-                          ?.scrollIntoView({ behavior: "smooth", block: "center" });
-                      });
-                    }}
-                  />
-                )}
-
-                {showAllSessions && detailTaps.length > 0 && (
-                  <RawTapList taps={detailTaps} isLoading={detailTapsLoading} />
-                )}
-
-                {/* Worked hours come from the server's totalWorkMs, which is
-                    already lunch-deducted and clamped to the shift. This used
-                    to recompute punchOut - punchIn in the browser, so it
-                    ignored the break and every session after the first, and
-                    disagreed with the figure payroll actually pays. */}
-                <DayStatsRow record={detailRecord} displayStatus={getDisplayStatus(detailRecord)} />
-
-                <AutoPunchOutCard
-                  record={detailRecord}
-                  onRevert={() => setRevertTarget(detailRecord)}
-                  focusIndex={focusedExit}
-                  onFocusChange={setFocusedExit}
-                />
-
-                {detail && (
-                  <>
-                    <ShiftRequirementCard
-                      shift={detail.shift}
-                      lunchMins={detail.lunchMins}
-                      graceMins={detail.graceMins}
-                      workedMs={detailRecord.totalWorkMs || 0}
-                      grading={detailRecord.grading}
-                    />
-                    <WhyHalfDay
-                      record={detailRecord}
-                      sessions={detail.sessions}
-                      shift={detail.shift}
-                      lunchMins={detail.lunchMins}
-                      graceMins={detail.graceMins}
-                    />
-                  </>
-                )}
-
-                <GeofenceExitBanner record={detailRecord} />
-                <InsideFenceNote record={detailRecord} />
-
-                <div className="space-y-1">
-                  <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground/60">Remarks</span>
-                  <div className="font-medium text-foreground/80 text-[13px] break-words">{detailRecord.remarks || "—"}</div>
-                </div>
-
-                {canEdit && (
-                  <Button type="button" variant="outline" className="w-full h-10 rounded-xl" onClick={() => openEdit(detailRecord)}>
-                    <Pencil className="h-4 w-4 mr-2" /> Edit punch times
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
-        </SheetContent>
-      </Sheet>
+      <AttendanceDaySheet
+        record={detailRecord}
+        onClose={() => setDetailRecord(null)}
+        canEdit={canEdit}
+        onEdit={openEdit}
+        onRevert={setRevertTarget}
+      />
     </div>
   );
 }

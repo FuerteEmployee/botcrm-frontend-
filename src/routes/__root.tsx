@@ -153,6 +153,9 @@ function RootComponent() {
         if (data?.permissions && JSON.stringify(data.permissions) !== JSON.stringify(stored.permissions ?? null)) {
           patchSession({ permissions: data.permissions });
         }
+        if (serverRole === "subadmin" && JSON.stringify(data?.hideConfidential ?? null) !== JSON.stringify(stored.hideConfidential ?? null)) {
+          patchSession({ hideConfidential: data?.hideConfidential });
+        }
         if (serverRole && serverRole !== stored.role) {
           patchSession({ role: serverRole as typeof stored.role });
           // Send them to the panel that actually matches their real role
