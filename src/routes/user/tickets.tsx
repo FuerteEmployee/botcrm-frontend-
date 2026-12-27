@@ -93,6 +93,8 @@ function CorrectionSummary({ ticket }: { ticket: SupportTicket }) {
     c.appliedTime ||
     (isIn ? ticket.regularization?.requestedPunchIn : ticket.regularization?.requestedPunchOut) ||
     c.requestedTime;
+  // A day that was never punched is asked for whole: came in and left.
+  const out = isIn && !c.recordedTime ? ticket.regularization?.requestedPunchOut : null;
   return (
     <div className="space-y-2">
       <p className="text-[13px] font-semibold text-slate-600 dark:text-slate-300">
@@ -100,20 +102,29 @@ function CorrectionSummary({ ticket }: { ticket: SupportTicket }) {
       </p>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px]">
         <span className="text-slate-600 dark:text-slate-300">
-          You {isIn ? "punched in" : "punched out"} at{" "}
-          <b className="text-slate-900 dark:text-white">
-            {c.recordedTime ? fmt12(c.recordedTime) : "no time"}
-          </b>
+          {c.recordedTime ? (
+            <>
+              You {isIn ? "punched in" : "punched out"} at{" "}
+              <b className="text-slate-900 dark:text-white">{fmt12(c.recordedTime)}</b>
+            </>
+          ) : (
+            `You did not ${isIn ? "punch in" : "punch out"}`
+          )}
         </span>
         <ArrowRight className="h-4 w-4 text-slate-400" />
         <span className="text-slate-600 dark:text-slate-300">
-          you asked for <b className="text-slate-900 dark:text-white">{fmt12(c.requestedTime)}</b>
+          you asked for{" "}
+          <b className="text-slate-900 dark:text-white">
+            {fmt12(c.requestedTime)}
+            {out && ticket.status !== "approved" ? ` to ${fmt12(out)}` : ""}
+          </b>
         </span>
       </div>
       {ticket.status === "approved" && (
         <p className="flex items-start gap-2 rounded-xl bg-emerald-50 px-3 py-2.5 text-[14px] font-bold text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300">
           <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
           Approved: your {noun} is now {fmt12(applied)}
+          {out ? `, punch-out ${fmt12(out)}` : ""}
         </p>
       )}
       {ticket.status === "rejected" && (
@@ -207,6 +218,7 @@ function UserTickets() {
             type: ticketType,
             date: correction?.date,
             time: correction?.time,
+            outTime: correction?.outTime ?? undefined,
             reason: description.trim(),
           }
         : { type: ticketType, reason: description.trim() };
