@@ -112,6 +112,20 @@ if (!MOVING_TO_CLASSIC) {
 requestAnimationFrame(() => {
   void markBundleHealthy();
 });
+// A frame callback never runs while the app is in the background, and that is
+// exactly where an update is applied. The plugin then heard nothing, decided
+// the new version was broken and put the old one back about 30 s later, so
+// phones flipped between versions while people were trying to punch
+// (December 2026). A timer does run there. It still waits for React to have
+// drawn something, so a bundle that cannot start is rolled back as before.
+{
+  let checks = 0;
+  const timer = window.setInterval(() => {
+    const drawn = (document.getElementById("root")?.childElementCount ?? 0) > 0;
+    if (drawn) void markBundleHealthy();
+    if (drawn || ++checks >= 20) window.clearInterval(timer);
+  }, 1000);
+}
 
 /**
  * Take down the boot screen in index.html once React has actually painted.

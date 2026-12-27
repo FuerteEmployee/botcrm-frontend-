@@ -129,6 +129,8 @@ function CorrectionLine({ t, compact = false }: { t: Ticket; compact?: boolean }
   if (!c?.field) return null;
   const isIn = c.field === "punchIn";
   const applied = c.appliedTime;
+  // Never punched that day: the request covers the whole day, so show both times.
+  const out = isIn && !c.recordedTime ? t.regularization?.requestedPunchOut : null;
   return (
     <div className={cn("space-y-0.5", compact ? "text-[12px]" : "text-[13px]")}>
       <p className="font-semibold text-foreground">
@@ -143,7 +145,11 @@ function CorrectionLine({ t, compact = false }: { t: Ticket; compact?: boolean }
         </span>
         <ArrowRight className="h-3 w-3 shrink-0" />
         <span>
-          asks for <b className="font-mono text-primary">{fmtIST12(c.requestedTime)}</b>
+          asks for{" "}
+          <b className="font-mono text-primary">
+            {fmtIST12(c.requestedTime)}
+            {out ? ` – ${fmtIST12(out)}` : ""}
+          </b>
         </span>
       </p>
       {t.status === "approved" && applied && applied !== c.requestedTime && (

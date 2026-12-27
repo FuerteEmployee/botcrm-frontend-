@@ -18,6 +18,8 @@ export interface CorrectionContext {
   now: string;
   outOfWindow: string | null;
   hasAttendance: boolean;
+  /** The shift is finished, so a day with no punch-in can be asked for whole. */
+  dayOver?: boolean;
   punchIn: string | null;
   punchOut: string | null;
   lastSessionPunchIn: string | null;
@@ -100,16 +102,19 @@ export function correctionInstant(
   return t;
 }
 
+/** Never punched in and Punch In is closed: the form asks for both times. */
+export const asksWholeDay = (field: CorrectionField, ctx: CorrectionContext | undefined) =>
+  field === "punchIn" && !!ctx && !ctx.punchIn && !!ctx.dayOver;
+
 /** Why the server would refuse this pick, in the words it uses — or null. */
 export function correctionProblem(
   field: CorrectionField,
   requested: number | null,
   ctx: CorrectionContext,
   now: number = Date.now(),
+  requestedOut: number | null = null,
 ): string | null {
   if (ctx.outOfWindow) return ctx.outOfWindow;
-  if (!ctx.hasAttendance)
-    return "There is no attendance on this day. Please ask your admin to add it.";
   if (field === "punchIn" && ctx.pendingPunchIn) {
     return "You already asked to change your punch-in for this day. Please wait for your admin to answer.";
   }
@@ -117,9 +122,16 @@ export function correctionProblem(
     return "You already asked to change your punch-out for this day. Please wait for your admin to answer.";
   }
   if (!ctx.punchIn) {
-    return field === "punchIn"
-      ? "There is no punch-in on this day to correct. Please ask your admin to add it."
-      : "There is no punch-in on this day, so a punch-out cannot be added. Please ask your admin.";
+    if (field === "punchOut") {
+      return 'You did not punch in on this day. Please choose "Forgot to punch in" instead.';
+    }
+    if (!ctx.dayOver) {
+      return "You have not punched in yet. Please press Punch In first, then ask here for the right time.";
+    }
+    if (ctx.pendingPunchOut) {
+      return "You already asked to change your punch-out for this day. Please wait for your admin to answer.";
+    }
+    return wholeDayProblem(requested, requestedOut, ctx, now);
   }
   if (requested === null) return null; // nothing picked yet: no complaint
   if (requested > now + 60 * 1000)
@@ -149,6 +161,34 @@ export function correctionProblem(
   }
   if (ctx.punchOut && Math.abs(+new Date(ctx.punchOut) - requested) < 60 * 1000) {
     return `Your punch-out is already ${fmt12(ctx.punchOut)}.`;
+  }
+  return null;
+}
+
+/** The rules for a day that was never punched, where both times are asked for. */
+function wholeDayProblem(
+  requested: number | null,
+  requestedOut: number | null,
+  ctx: CorrectionContext,
+  now: number,
+): string | null {
+  if ([requested, requestedOut].some((t) => t !== null && t > now + 60 * 1000)) {
+    return "That time has not come yet. Please pick a time that has already passed.";
+  }
+  const bounds = ctx.shift && !ctx.shift.flexibleHours ? ctx.shift : null;
+  if (requested !== null && bounds && requested < +new Date(bounds.start)) {
+    return `Your shift starts at ${fmt12(bounds.start)}. You cannot ask for a punch-in before that.`;
+  }
+  if (requested !== null && requestedOut !== null && requestedOut <= requested) {
+    return "The time you left must be after the time you came in.";
+  }
+  if (
+    requestedOut !== null &&
+    bounds &&
+    !bounds.countAfterEnd &&
+    requestedOut > +new Date(bounds.end)
+  ) {
+    return `Your shift ends at ${fmt12(bounds.end)}. You cannot ask for a punch-out after that.`;
   }
   return null;
 }

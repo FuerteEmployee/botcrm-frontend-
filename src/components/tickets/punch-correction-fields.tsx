@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, Clock, Loader2 } from "lucide-react";
 import { apiClient } from "@/lib/api-client";
 import { requestErrorMessage } from "@/services/request-error";
 import {
+  asksWholeDay,
   correctionInstant,
   correctionProblem,
   fmt12,
@@ -21,13 +22,88 @@ const SELECT =
   "h-12 w-full rounded-xl border border-slate-200 bg-white px-2 text-[16px] font-semibold text-slate-800 " +
   "focus:outline-none focus:ring-2 focus:ring-primary/30 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
 
+const emptyPick = (field: CorrectionField): TimePick => ({
+  hour: "",
+  minute: "",
+  ampm: field === "punchIn" ? "AM" : "PM",
+});
+
 /** What the parent needs to send, or why it cannot yet. */
 export interface PunchCorrectionValue {
   date: string;
   /** "HH:mm", 24-hour. Null until a full time is picked. */
   time: string | null;
+  /** The leaving time, only for a day that was never punched. */
+  outTime: string | null;
   /** A plain reason Send is disabled, or null when it can be sent. */
   blocker: string | null;
+}
+
+interface TimePick {
+  hour: string;
+  minute: string;
+  ampm: "AM" | "PM";
+}
+
+function TimePicker({
+  id,
+  label,
+  value,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: TimePick;
+  onChange: (next: TimePick) => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <span className="text-[13px] font-bold text-slate-600 dark:text-slate-300" id={`${id}-label`}>
+        {label}
+      </span>
+      <div
+        className="grid grid-cols-[1fr_1fr_1fr] gap-2"
+        role="group"
+        aria-labelledby={`${id}-label`}
+      >
+        <select
+          aria-label="Hour"
+          value={value.hour}
+          onChange={(e) => onChange({ ...value, hour: e.target.value })}
+          className={SELECT}
+        >
+          <option value="">Hour</option>
+          {HOURS.map((h) => (
+            <option key={h} value={h}>
+              {h}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Minute"
+          value={value.minute}
+          onChange={(e) => onChange({ ...value, minute: e.target.value })}
+          className={SELECT}
+        >
+          <option value="">Min</option>
+          {MINUTES.map((m) => (
+            <option key={m} value={m}>
+              {m}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="AM or PM"
+          value={value.ampm}
+          onChange={(e) => onChange({ ...value, ampm: e.target.value as "AM" | "PM" })}
+          className={SELECT}
+        >
+          <option value="AM">AM</option>
+          <option value="PM">PM</option>
+        </select>
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -45,9 +121,8 @@ export function PunchCorrectionFields({
   onChange: (value: PunchCorrectionValue) => void;
 }) {
   const [date, setDate] = useState<string>("");
-  const [hour, setHour] = useState("");
-  const [minute, setMinute] = useState("");
-  const [ampm, setAmpm] = useState<"AM" | "PM">(field === "punchIn" ? "AM" : "PM");
+  const [pick, setPick] = useState<TimePick>(() => emptyPick(field));
+  const [outPick, setOutPick] = useState<TimePick>(() => emptyPick("punchOut"));
   // Once the employee touches the time, a context refetch must not overwrite it.
   const [touched, setTouched] = useState(false);
 
@@ -79,38 +154,34 @@ export function PunchCorrectionFields({
   // starts at 9:30, I punched at 10". Only while untouched.
   useEffect(() => {
     if (!ctx || touched) return;
-    const boundary = field === "punchIn" ? ctx.shift?.start : ctx.shift?.end;
-    const usable = boundary && +new Date(boundary) <= Date.now() ? boundary : null;
-    const pick = from24(usable ? istHHMM(usable) : null);
-    if (pick) {
-      setHour(pick.hour);
-      setMinute(pick.minute);
-      setAmpm(pick.ampm);
-    } else {
-      setHour("");
-      setMinute("");
-      setAmpm(field === "punchIn" ? "AM" : "PM");
-    }
+    const prefill = (boundary: string | undefined, which: CorrectionField) => {
+      const usable = boundary && +new Date(boundary) <= Date.now() ? boundary : null;
+      return from24(usable ? istHHMM(usable) : null) ?? emptyPick(which);
+    };
+    setPick(prefill(field === "punchIn" ? ctx.shift?.start : ctx.shift?.end, field));
+    setOutPick(prefill(ctx.shift?.end, "punchOut"));
   }, [ctx, field, touched]);
 
-  const time = to24(hour, minute, ampm);
-  const requested = useMemo(
-    () => (ctx && date && time ? correctionInstant(date, time, ctx.shift) : null),
-    [ctx, date, time],
-  );
-  const rule = ctx ? correctionProblem(field, requested, ctx) : null;
+  const wholeDay = asksWholeDay(field, ctx);
+  const time = to24(pick.hour, pick.minute, pick.ampm);
+  const outTime = wholeDay ? to24(outPick.hour, outPick.minute, outPick.ampm) : null;
+  const instant = (hhmm: string | null) =>
+    ctx && date && hhmm ? correctionInstant(date, hhmm, ctx.shift) : null;
+  const rule = ctx
+    ? correctionProblem(field, instant(time), ctx, Date.now(), instant(outTime))
+    : null;
 
   const blocker = !ctx
     ? isError
       ? "This day could not be loaded."
       : "Loading…"
-    : (rule ?? (time ? null : "Please pick the time."));
+    : (rule ?? (time && (!wholeDay || outTime) ? null : "Please pick the time."));
 
   useEffect(() => {
-    onChange({ date: ctx?.date ?? date, time, blocker });
+    onChange({ date: ctx?.date ?? date, time, outTime, blocker });
     // onChange is a parent setter; including it would loop on a new closure.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ctx?.date, date, time, blocker]);
+  }, [ctx?.date, date, time, outTime, blocker]);
 
   const recorded = field === "punchIn" ? ctx?.punchIn : ctx?.punchOut;
   const verb = field === "punchIn" ? "punched in" : "punched out";
@@ -184,64 +255,19 @@ export function PunchCorrectionFields({
       </div>
 
       <div className="space-y-1.5">
-        <span
-          className="text-[13px] font-bold text-slate-600 dark:text-slate-300"
-          id="fix-time-label"
-        >
-          {field === "punchIn"
-            ? "What time did you really come in?"
-            : "What time did you really leave?"}
-        </span>
-        <div
-          className="grid grid-cols-[1fr_1fr_1fr] gap-2"
-          role="group"
-          aria-labelledby="fix-time-label"
-        >
-          <select
-            aria-label="Hour"
-            value={hour}
-            onChange={(e) => {
-              setHour(e.target.value);
-              setTouched(true);
-            }}
-            className={SELECT}
-          >
-            <option value="">Hour</option>
-            {HOURS.map((h) => (
-              <option key={h} value={h}>
-                {h}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Minute"
-            value={minute}
-            onChange={(e) => {
-              setMinute(e.target.value);
-              setTouched(true);
-            }}
-            className={SELECT}
-          >
-            <option value="">Min</option>
-            {MINUTES.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="AM or PM"
-            value={ampm}
-            onChange={(e) => {
-              setAmpm(e.target.value as "AM" | "PM");
-              setTouched(true);
-            }}
-            className={SELECT}
-          >
-            <option value="AM">AM</option>
-            <option value="PM">PM</option>
-          </select>
-        </div>
+        <TimePicker
+          id="fix-time"
+          label={
+            field === "punchIn"
+              ? "What time did you really come in?"
+              : "What time did you really leave?"
+          }
+          value={pick}
+          onChange={(next) => {
+            setPick(next);
+            setTouched(true);
+          }}
+        />
         {ctx?.punchIn && ctx.hasAttendance && !rule && (
           <p className="text-[12px] text-slate-500">
             {field === "punchIn"
@@ -250,6 +276,18 @@ export function PunchCorrectionFields({
           </p>
         )}
       </div>
+
+      {wholeDay && (
+        <TimePicker
+          id="fix-out-time"
+          label="What time did you leave?"
+          value={outPick}
+          onChange={(next) => {
+            setOutPick(next);
+            setTouched(true);
+          }}
+        />
+      )}
 
       {ctx && rule && (
         <p
