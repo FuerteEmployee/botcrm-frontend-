@@ -30,14 +30,18 @@ export function useOnlineStatus(): boolean {
         window.addEventListener("online", goOnline);
         window.addEventListener("offline", goOffline);
 
-        // Re-read on mount: the events only fire on a CHANGE, so a tab that was
-        // backgrounded while the network dropped would otherwise keep whatever
-        // state it had when it went away.
-        setOnline(navigator.onLine !== false);
+        // Re-read on mount and on every return to the app: the events only fire
+        // on a CHANGE, and a phone that froze the app in the background may not
+        // deliver them at all. A missed "online" would hide the punch buttons
+        // from somebody who has internet.
+        const reread = () => setOnline(navigator.onLine !== false);
+        reread();
+        document.addEventListener("visibilitychange", reread);
 
         return () => {
             window.removeEventListener("online", goOnline);
             window.removeEventListener("offline", goOffline);
+            document.removeEventListener("visibilitychange", reread);
         };
     }, []);
 

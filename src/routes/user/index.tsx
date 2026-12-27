@@ -21,7 +21,7 @@ import { toast } from "sonner";
 import { startTracking, stopTracking } from "@/services/location-tracker";
 import { startBackgroundTracking, stopBackgroundTracking, getTrackerStatus, available as trackerAvailable } from "@/plugins/background-tracker";
 import { getSession } from "@/lib/auth";
-import { getInstallId } from "@/lib/client-telemetry";
+import { getInstallId, reportClientError } from "@/lib/client-telemetry";
 import { formatINRFull } from "@/lib/format";
 import {
   buildSessions,
@@ -37,11 +37,16 @@ import { checkApkUpdate } from "@/lib/apk-update";
 import { TrackingSetupGate } from "@/components/attendance/tracking-setup-gate";
 import {
   acquirePosition,
+  acquirePunchPosition,
+  checkLocationPermission,
+  forgetRecentFix,
   openLocationSettings,
   getPlatform,
   isNativeApp,
   type LocationFailureReason,
+  type LocationResult,
 } from "@/lib/geolocation";
+import { sendPlaced, SEND_TIMEOUT_MS, type Placed } from "@/lib/punch-send";
 import { CorrectionLog, type PunchCorrectionEntry } from "@/components/tickets/correction-log";
 // Lazy: Leaflet is ~148 KB and is only needed once the location-consent modal
 // is actually opened. Importing it here statically made every employee pay for
@@ -310,6 +315,39 @@ function friendlyLocationError(reason: LocationFailureReason | null | undefined)
   }
 }
 
+/**
+ * Tell the server a punch was stopped on the phone itself.
+ *
+ * A refusal by the server is logged there. A missing GPS reading or a blocked
+ * camera never reached it, so "I could not punch in" could not be looked up
+ * afterwards. No location is sent, only what stopped the punch.
+ */
+function reportPunchProblem(what: string): void {
+  void reportClientError({ kind: "ui", message: `[punch] ${what}` });
+}
+
+/** Longest a punch waits for the street address, which is only a label. */
+const PUNCH_ADDRESS_WAIT_MS = 1200;
+/** A phone changing from mobile data to Wi-Fi is offline for a moment. */
+const OFFLINE_GRACE_MS = 5000;
+/** Longest to ask the server what it recorded after a punch went wrong. */
+const RECHECK_MS = 8000;
+
+const isCameraBlocked = (e: unknown) =>
+  ["NotAllowedError", "SecurityError"].includes((e as Error)?.name);
+
+/** The front camera. A phone that is still letting go of it gets a second ask. */
+async function openFrontCamera(): Promise<MediaStream> {
+  const ask = () => navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+  try {
+    return await ask();
+  } catch (e) {
+    if (isCameraBlocked(e)) throw e;
+    await new Promise((r) => setTimeout(r, 700));
+    return ask();
+  }
+}
+
 /** Server hours "7.50" -> "7h 30m". A decimal hour reads as 7 hours 50 minutes. */
 function hoursLabel(workHours?: string | number | null): string | undefined {
   const h = Number(workHours);
@@ -318,8 +356,13 @@ function hoursLabel(workHours?: string | number | null): string | undefined {
   return `${Math.floor(mins / 60)}h ${mins % 60}m`;
 }
 
+/** The part of the server's answer to a punch or lunch tap that Home reads. */
+type PunchAnswer = { workHours?: string | number | null };
+
 /** The server refuses an office punch whose fix is worse than this (PUNCH_MAX_ACCURACY_M). */
 const WEAK_FIX_M = 150;
+/** This vague is the phone's "approximate location" setting, not a weak signal. */
+const ROUGH_FIX_M = 1000;
 
 /** 16200000 -> "04h 30m". */
 function formatMs(ms: number): string {
@@ -538,6 +581,11 @@ function UserDashboard() {
   // Dec 2026). The button stays disabled until this is true.
   const [cameraReady, setCameraReady] = useState(false);
   const cameraReadyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Reopens the camera after a refused punch; cancelled if they close it first.
+  const cameraReopenTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Counts every start and stop of the camera. A phone can take seconds to open
+  // it; one that opens after it was closed or started again is not wanted any more.
+  const cameraTurn = useRef(0);
   const [capturedSelfie, setCapturedSelfie] = useState<string | null>(null);
   const [scanLoading, setScanLoading] = useState(false);
   const [scanResult, setScanResult] = useState<{ type: "punch-in" | "punch-out"; workHoursLabel?: string; timeLabel?: string } | null>(null);
@@ -778,13 +826,11 @@ function UserDashboard() {
    * them into Settings to change nothing. `locationProbed` keeps "still
    * checking" from reading as "broken" during the first seconds after load.
    */
-  const locationBlocked =
-    locationRequired &&
-    locationProbed &&
-    !location &&
-    (locationFailReason === "denied" ||
-      locationFailReason === "unavailable" ||
-      locationFailReason === "unsupported");
+  const locationOff =
+    locationFailReason === "denied" ||
+    locationFailReason === "unavailable" ||
+    locationFailReason === "unsupported";
+  const locationBlocked = locationRequired && locationProbed && !location && locationOff;
 
   // Mandatory-update gate. Defaults to false and only ever becomes true after
   // a successful check against a real installed versionCode, so a failed or
@@ -976,7 +1022,7 @@ function UserDashboard() {
     try {
       const response = await fetch(
         `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`,
-        { headers: { "Accept-Language": "en", "User-Agent": "BeOnTimePortal/1.0" } }
+        { signal: AbortSignal.timeout?.(6000), headers: { "Accept-Language": "en", "User-Agent": "BeOnTimePortal/1.0" } }
       );
       if (response.ok) {
         const geoData = await response.json();
@@ -1021,10 +1067,10 @@ function UserDashboard() {
         if (result.reason !== "timeout") {
           setLocation(null);
           setLocationAccuracy(null);
+          setAddress("GPS permissions needed");
         }
         setLocationFailReason(result.reason);
         setLocationProbed(true);
-        setAddress("GPS permissions needed");
       }
     };
 
@@ -1060,21 +1106,20 @@ function UserDashboard() {
 
   const refreshLocation = async () => {
     setLocationLoading(true);
-    const result = await acquirePosition(); // actively requests permission if needed
+    const result = await acquirePunchPosition(); // actively requests permission if needed
     if (result.ok) {
       setLocation({ lat: result.coords.lat, lng: result.coords.lng });
       setLocationAccuracy(result.coords.accuracy);
       setLocationFailReason(null);
-      const addr = await resolveAddress(result.coords.lat, result.coords.lng);
-      setAddress(addr);
+      // Not awaited: "Finding you…" is about the position, not its street name.
+      void resolveAddress(result.coords.lat, result.coords.lng).then(setAddress);
     } else {
       setLocationFailReason(result.reason);
       setLocationProbed(true);
-      setAddress("GPS permissions needed");
-      if (result.reason === "timeout") {
-        toast.error(friendlyLocationError("timeout"));
-      } else {
-        // Permission denied / GPS off / unsupported — offer the guided fix.
+      // Permission denied / GPS off / unsupported — offer the guided fix. A
+      // phone that has only not found itself yet is told so where it is shown.
+      if (result.reason !== "timeout") {
+        setAddress("GPS permissions needed");
         setShowLocationHelp(true);
       }
     }
@@ -1083,30 +1128,42 @@ function UserDashboard() {
 
   // Camera helpers for identity scanner modal
   const startScannerCamera = async () => {
+    const turn = ++cameraTurn.current;
     setCapturedSelfie(null);
     setCameraReady(false);
     setIsScanning(true);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+      const stream = await openFrontCamera();
 
       // Allow a small tick for React layout mapping to guarantee ref attachment
       setTimeout(() => {
-        if (videoRef.current) {
+        if (videoRef.current && turn === cameraTurn.current) {
           videoRef.current.srcObject = stream;
           // Also start watching here, not only on the video's "playing"
           // event: some phone WebViews never fire it.
           handleVideoPlaying();
+        } else {
+          // Closed, or started again, while this one was opening. Let go of it,
+          // or it stays on and the next try can find the camera "in use".
+          stream.getTracks().forEach((track) => track.stop());
         }
       }, 50);
 
-    } catch {
-      toast.error("Camera is blocked. Allow the camera for this app in your phone Settings, then try again.");
+    } catch (e) {
+      if (turn !== cameraTurn.current) return; // not the camera they are looking at
+      reportPunchProblem(`camera: ${(e as Error)?.name || "error"}`);
+      toast.error(
+        isCameraBlocked(e)
+          ? "Camera is blocked. Allow the camera for this app in your phone Settings, then try again."
+          : "The camera did not start. Close any other app that is using it, then try again.",
+      );
       setScanType(null);
       setIsScanning(false);
     }
   };
 
   const stopScannerCamera = () => {
+    cameraTurn.current++;
     if (videoRef.current && videoRef.current.srcObject) {
       const stream = videoRef.current.srcObject as MediaStream;
       stream.getTracks().forEach((track) => track.stop());
@@ -1114,6 +1171,8 @@ function UserDashboard() {
     }
     if (cameraReadyTimer.current) clearTimeout(cameraReadyTimer.current);
     cameraReadyTimer.current = null;
+    if (cameraReopenTimer.current) clearTimeout(cameraReopenTimer.current);
+    cameraReopenTimer.current = null;
     setCameraReady(false);
     setIsScanning(false);
   };
@@ -1170,6 +1229,7 @@ function UserDashboard() {
    * set re-renders the scanner over the top of the home screen.
    */
   const abortPunchFlow = (message: string) => {
+    reportPunchProblem(message);
     stopScannerCamera();
     setScanType(null);
     setCapturedSelfie(null);
@@ -1225,20 +1285,28 @@ function UserDashboard() {
    * screen and no battery cost outside the few seconds a punch takes.
    */
   const punchFlowOpen = showLocationVerification || !!scanType;
+  // Once the photo is on its way only its answer counts: the punch may already
+  // be recorded, and closing the screen would say it was cancelled.
+  const punchSending = scanLoading || !!scanResult;
+
+  // Offline. Not at the first blink: walking in, a phone drops mobile data a
+  // moment before the office Wi-Fi takes over, exactly when people punch.
   useEffect(() => {
-    if (!punchFlowOpen) return;
+    if (!punchFlowOpen || isOnline || punchSending) return;
+    const id = window.setTimeout(
+      () => abortPunchFlow("You went offline, so the punch was cancelled. Reconnect and try again."),
+      OFFLINE_GRACE_MS,
+    );
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [punchFlowOpen, isOnline, punchSending]);
 
-    // Network first: it needs no permission and no fix, and the punch request
-    // itself cannot succeed without it.
-    if (!isOnline) {
-      abortPunchFlow("You went offline, so the punch was cancelled. Reconnect and try again.");
-      return;
-    }
-
-    if (!locationRequired) return;
+  useEffect(() => {
+    if (!punchFlowOpen || !locationRequired || punchSending) return;
 
     let cancelled = false;
     let inFlight = false;
+    let failures = 0;
 
     const check = async () => {
       // A high-accuracy fix can take longer than the interval; overlapping
@@ -1247,8 +1315,12 @@ function UserDashboard() {
       inFlight = true;
       try {
         const result = await acquirePosition({ silent: true });
-        if (cancelled || result.ok) return;
-        if (result.reason === "timeout") return;
+        if (cancelled) return;
+        if (result.ok || result.reason === "timeout") { failures = 0; return; }
+        // Twice in a row, not once: phones report a momentary failure while
+        // the camera is starting, and the punch reads the location again when
+        // it is sent, so nothing is recorded against an old position.
+        if (++failures < 2) return;
 
         // Record the failure as well as backing out. Closing the sheet alone
         // would leave the buttons live against the fix captured before GPS was
@@ -1276,7 +1348,7 @@ function UserDashboard() {
       window.clearInterval(id);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [punchFlowOpen, isOnline, locationRequired]);
+  }, [punchFlowOpen, punchSending, locationRequired]);
 
   // A punch request can error on the client (dropped connection, a 500 while
   // the response was serialized, etc.) even though the backend already wrote
@@ -1292,9 +1364,14 @@ function UserDashboard() {
   const nowLabel = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: true });
 
   const handlePunchError = async (type: "punch-in" | "punch-out", err?: any) => {
+    // Not for ever: on a dead connection the answer never comes, and "Please
+    // wait…" stayed on the screen.
+    const fresh = await Promise.race([
+      refetchProfile(),
+      new Promise<null>((r) => setTimeout(() => r(null), RECHECK_MS)),
+    ]);
     setScanLoading(false);
-    const fresh = await refetchProfile();
-    const freshLog = fresh.data?.todayAttendance;
+    const freshLog = fresh?.data?.todayAttendance;
     // "Did it land?" has to be judged on an OPEN session, not on a punch-in
     // existing at all. On a second session the root punchIn is still this
     // morning's, so a refused re-punch (e.g. outside the fence) read as done:
@@ -1328,6 +1405,8 @@ function UserDashboard() {
         setScanResult(null);
       }, 1800);
     } else {
+      // The next try must not fall back to the reading that was just refused.
+      forgetRecentFix();
       let rawMsg = err?.response?.data?.message as string | undefined;
       // A branch-less employee's punch is sent as remote (see punchIsWFH), so a
       // company with remote punch off answered "Remote punch (Work From Home)
@@ -1335,7 +1414,9 @@ function UserDashboard() {
       if (!profile?.branchId && rawMsg && /remote punch/i.test(rawMsg)) {
         rawMsg = "You are not added to a branch yet, so you cannot punch in. Ask your admin to add you to your branch.";
       }
-      const fallback = `${type === "punch-in" ? "Punch In" : "Punch Out"} failed. Please try again.`;
+      const fallback = err && !err.response
+        ? "The server could not be reached. Check your internet, then try again."
+        : `${type === "punch-in" ? "Punch In" : "Punch Out"} failed. Please try again.`;
       // Explicit, generous duration -- this is the one message that actually
       // explains why nothing happened (wrong location, poor accuracy, already
       // punched in…), so it must not rely on Sonner's shorter default and get
@@ -1345,7 +1426,7 @@ function UserDashboard() {
       // to notice the toast even appeared, let alone read "You Are Not At
       // Office Location (Distance: 925.5 km)", before a full-screen, blurred
       // camera view comes back and draws every bit of attention away from it.
-      setTimeout(() => {
+      cameraReopenTimer.current = setTimeout(() => {
         startScannerCamera();
       }, 1500);
     }
@@ -1353,7 +1434,16 @@ function UserDashboard() {
 
   const captureScannerPhoto = async () => {
     // Never take a photo from a camera that is not showing a picture yet.
-    if (!cameraReady || !videoRef.current || !videoRef.current.videoWidth) return;
+    if (!cameraReady || !videoRef.current) return;
+    if (!videoRef.current.videoWidth) {
+      // The button is live only because we stopped waiting (handleVideoPlaying).
+      // Returning in silence here made it look broken.
+      reportPunchProblem("camera gave no picture");
+      toast.error("The camera is not showing a picture. Starting it again…");
+      stopScannerCamera();
+      startScannerCamera();
+      return;
+    }
     if (videoRef.current) {
       // The punch selfie exists to verify identity, not for print-quality
       // detail -- the native camera resolution (often 1080p+ on the front
@@ -1379,6 +1469,7 @@ function UserDashboard() {
         ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
         if (looksBlank(ctx, canvas.width, canvas.height)) {
           // Camera still waking up: keep it running and let them tap again.
+          reportPunchProblem("photo was blank");
           toast.error("The camera is still starting. Wait a moment and tap Take Photo again.");
           return;
         }
@@ -1461,13 +1552,17 @@ function UserDashboard() {
     // commitment, unlike navigation.
     void haptic("impactMedium");
 
-    if (!locationRequired || location) {
+    // The position is read again when the photo is sent, so a phone that is
+    // still finding itself is no reason to wait here: the button looked dead
+    // for seconds. Only a missing permission or a GPS that is off (which reads
+    // as "not granted" too) needs the person first.
+    if (!locationRequired || location || (await checkLocationPermission()) === "granted") {
       openScanner(type);
       return;
     }
     setPendingPunch(type);
     setLocationLoading(true);
-    const result = await acquirePosition(); // actively prompts
+    const result = await acquirePunchPosition(); // actively prompts
     setLocationLoading(false);
     if (result.ok) {
       setLocation({ lat: result.coords.lat, lng: result.coords.lng });
@@ -1479,71 +1574,99 @@ function UserDashboard() {
     } else {
       setLocationFailReason(result.reason);
       if (result.reason === "timeout") {
-        toast.error(friendlyLocationError("timeout"));
+        // Allowed and switched on, just no reading yet. Carry on: the location
+        // is read again when the photo is sent, and the server may already
+        // know from the tracker that they are at the branch.
+        setPendingPunch(null);
+        openScanner(type);
       } else {
+        reportPunchProblem(`location ${result.reason}`);
         setShowLocationHelp(true);
       }
     }
   };
 
+  /**
+   * A reading as the server stores it, and on screen. Accuracy travels with it:
+   * the server judges the distance by it, and keeps it so a disputed punch can
+   * be looked at later.
+   */
+  const asPlaced = async ({ coords, at }: Extract<LocationResult, { ok: true }>): Promise<Placed> => {
+    const { lat, lng, accuracy } = coords;
+    // The address comes from an outside service and is only a label: give it a
+    // moment, never hold the punch for it.
+    const label = await Promise.race([
+      resolveAddress(lat, lng),
+      new Promise<string>((r) => setTimeout(() => r(`${lat.toFixed(4)}, ${lng.toFixed(4)}`), PUNCH_ADDRESS_WAIT_MS)),
+    ]);
+    setLocation({ lat, lng });
+    setLocationAccuracy(accuracy);
+    setAddress(label);
+    setLocationFailReason(null);
+    return { location: { lat, lng }, accuracy, address: label, fixAt: new Date(at).toISOString() };
+  };
+
   const getFreshLocation = async () => {
-    let currentLocation = null;
-    let currentAddress = "Locating...";
+    const result = await acquirePunchPosition();
+    if (result.ok) return { place: await asPlaced(result), exact: !result.quick, failReason: null };
+    setLocationFailReason(result.reason);
+    const place: Placed = {
+      location: null, accuracy: null, address: "Location Capturing Bypassed", fixAt: new Date().toISOString(),
+    };
+    return { place, exact: true, failReason: result.reason };
+  };
 
-    let currentAccuracy: number | null = null;
+  /** Where they are right now, for the second try in punch-send.ts. */
+  const readAgain = async () => {
+    const result = await acquirePosition({ silent: true });
+    return result.ok ? asPlaced(result) : null;
+  };
 
-    const result = await acquirePosition();
-    if (result.ok) {
-      currentLocation = { lat: result.coords.lat, lng: result.coords.lng };
-      currentAccuracy = result.coords.accuracy;
-      currentAddress = await resolveAddress(result.coords.lat, result.coords.lng);
-      setLocation(currentLocation);
-      setLocationAccuracy(result.coords.accuracy);
-      setAddress(currentAddress);
-      setLocationFailReason(null);
-    } else {
-      currentAddress = "Location Capturing Bypassed";
-      setLocationFailReason(result.reason);
-    }
-    // Accuracy travels with the punch: the server refuses a fix too poor to
-    // place someone, and stores the figure so a disputed punch can be judged
-    // later. It was previously captured into state and then dropped here.
-    return { currentLocation, currentAddress, currentAccuracy };
+  /**
+   * No reading at all, for a punch that is checked against a branch.
+   *
+   * Switched off or not allowed: stop here and say which. No reading YET: send
+   * it anyway, because the server may know from the phone's own tracker that
+   * they are at the branch. If it does not, noFixMessage says what to do.
+   */
+  const stopIfLocationOff = (failReason: LocationFailureReason | null) => {
+    if (!failReason) return;
+    reportPunchProblem(`no location when sending: ${failReason}`);
+    if (failReason !== "timeout") throw { response: { data: { message: friendlyLocationError(failReason) } } };
+  };
+  const noFixMessage = (err: unknown, failReason: LocationFailureReason | null) => {
+    // The server can only say "turn on GPS"; here it is on, there is no signal.
+    const answer = (err as { response?: { data?: { message?: string; locationRequired?: boolean } } })?.response?.data;
+    if (failReason === "timeout" && answer?.locationRequired) answer.message = friendlyLocationError("timeout");
+    return err;
   };
 
   // Punch Mutators (Accept base64 selfie parameter)
+  // "always": by default a punch tapped while offline is kept and sent whenever
+  // the phone reconnects, long after the screen has said it was cancelled.
   const punchInMutation = useMutation({
+    networkMode: "always",
     mutationFn: async (photoArg: string) => {
-      const { currentLocation, currentAddress, currentAccuracy } = await getFreshLocation();
+      const { place, exact, failReason } = await getFreshLocation();
 
       // A branch-less employee is remote by definition; anyone else is remote
       // only for a punch they explicitly marked Work From Home.
       const punchIsWFH = wfhForThisPunch || !profile?.branchId;
 
-      // Office employees need a real location — null would make the backend
-      // calculate Infinity distance and reject with 400. A WFH punch is not
-      // measured against a branch at all, so a missing fix is not an obstacle
-      // and demanding one here would block the very case the toggle exists for.
-      if (!currentLocation && profile?.branchId && !punchIsWFH) {
-        throw {
-          response: {
-            data: {
-              message: "Turn on location (GPS) on your phone, then try again.",
-            },
-          },
-        };
+      // A WFH punch is not measured against a branch at all, so a missing fix
+      // is not an obstacle and demanding one here would block the very case
+      // the toggle exists for.
+      if (!place.location && profile?.branchId && !punchIsWFH) {
+        stopIfLocationOff(failReason);
       }
 
-      const payload = {
-        location: currentLocation,
-        photo: photoArg,
-        isWFH: punchIsWFH,
-        address: currentAddress === "GPS permissions needed" ? "Location Capturing Bypassed" : currentAddress,
-        accuracy: currentAccuracy,
-        fixAt: new Date().toISOString(),
-      };
-      const { data } = await apiClient.post("/attendance/punch-in", payload);
-      return data;
+      return sendPlaced<PunchAnswer>(place, exact, {
+        post: (p) =>
+          apiClient
+            .post("/attendance/punch-in", { ...p, photo: photoArg, isWFH: punchIsWFH }, { timeout: SEND_TIMEOUT_MS })
+            .then((r) => r.data),
+        readAgain,
+      }).catch((err) => { throw noFixMessage(err, failReason); });
     },
     onSuccess: (data) => {
       // Our own words, not the server's ("Punch-in Successful. Status: late").
@@ -1558,28 +1681,21 @@ function UserDashboard() {
   });
 
   const punchOutMutation = useMutation({
+    networkMode: "always",
     mutationFn: async (photoArg: string) => {
-      const { currentLocation, currentAddress, currentAccuracy } = await getFreshLocation();
+      const { place, exact, failReason } = await getFreshLocation();
 
-      if (!currentLocation && profile?.branchId && !todayLog?.isWFH) {
-        throw {
-          response: {
-            data: {
-              message: "Turn on location (GPS) on your phone, then try again.",
-            },
-          },
-        };
+      if (!place.location && profile?.branchId && !todayLog?.isWFH) {
+        stopIfLocationOff(failReason);
       }
 
-      const payload = {
-        location: currentLocation,
-        photo: photoArg,
-        address: currentAddress === "GPS permissions needed" ? "Location Capturing Bypassed" : currentAddress,
-        accuracy: currentAccuracy,
-        fixAt: new Date().toISOString(),
-      };
-      const { data } = await apiClient.post("/attendance/punch-out", payload);
-      return data;
+      return sendPlaced<PunchAnswer>(place, exact, {
+        post: (p) =>
+          apiClient
+            .post("/attendance/punch-out", { ...p, photo: photoArg }, { timeout: SEND_TIMEOUT_MS })
+            .then((r) => r.data),
+        readAgain,
+      }).catch((err) => { throw noFixMessage(err, failReason); });
     },
     onSuccess: (data) => {
       toast.success(hoursLabel(data?.workHours) ? `Punched out. You worked ${hoursLabel(data?.workHours)} today.` : "Punched out.");
@@ -1590,23 +1706,27 @@ function UserDashboard() {
     // No toast here — see punchInMutation above for why.
   });
 
-  // Lunch Break Actions — use already-fetched location; never request new GPS permission
-  const lunchInMutation = useMutation({
-    mutationFn: async () => {
-      const payload = {
-        location: location,
-        address: (!address || address === "GPS permissions needed" || address === "Locating...")
-          ? "Location Capturing Bypassed"
-          : address,
-        // Lunch is geofenced server-side too, so it needs the same fix
-        // quality as a punch. Paired with `location` above -- both come
-        // from the same captured position, so they describe one reading.
+  // Lunch Break Actions — use already-fetched location; never request new GPS permission.
+  // That position can be from this morning at home, so a "too far away" on it is
+  // checked against where they are now before it is shown (sendPlaced).
+  const postLunch = (path: "/attendance/lunch-in" | "/attendance/lunch-out") => {
+    const named = address && address !== "GPS permissions needed" && address !== "Locating...";
+    return sendPlaced<PunchAnswer>(
+      {
+        location,
+        // Both come from the same captured position, so they describe one reading.
         accuracy: locationAccuracy,
+        address: named ? address : "Location Capturing Bypassed",
         fixAt: new Date().toISOString(),
-      };
-      const { data } = await apiClient.post("/attendance/lunch-in", payload);
-      return data;
-    },
+      },
+      false,
+      { post: (p) => apiClient.post(path, p, { timeout: SEND_TIMEOUT_MS }).then((r) => r.data), readAgain },
+    );
+  };
+
+  const lunchInMutation = useMutation({
+    networkMode: "always",
+    mutationFn: () => postLunch("/attendance/lunch-in"),
     onSuccess: () => {
       toast.success(`Lunch break started at ${nowLabel()}`);
       queryClient.invalidateQueries({ queryKey: ["user-profile"] });
@@ -1615,6 +1735,8 @@ function UserDashboard() {
     },
     onError: (err: any) => {
       toast.error(err.response?.data?.message || "Could not start lunch. Please try again.");
+      // It may have been recorded with only the answer lost: show what is true.
+      queryClient.invalidateQueries({ queryKey: ["user-profile"] });
     }
   });
 
@@ -1629,23 +1751,10 @@ function UserDashboard() {
   // one punch-out tap: a real "auto-close, then punch out" day felt like two
   // successes, and a failed auto-close felt like an error immediately
   // followed by a success, for what was still just one button press.
-  const postLunchOut = async () => {
-    const payload = {
-      location: location,
-      address: (!address || address === "GPS permissions needed" || address === "Locating...")
-        ? "Location Capturing Bypassed"
-        : address,
-      // Lunch is geofenced server-side too, so it needs the same fix
-      // quality as a punch. Paired with `location` above -- both come
-      // from the same captured position, so they describe one reading.
-      accuracy: locationAccuracy,
-      fixAt: new Date().toISOString(),
-    };
-    const { data } = await apiClient.post("/attendance/lunch-out", payload);
-    return data;
-  };
+  const postLunchOut = () => postLunch("/attendance/lunch-out");
 
   const lunchOutMutation = useMutation({
+    networkMode: "always",
     mutationFn: postLunchOut,
     onSuccess: () => {
       toast.success(`Lunch break ended at ${nowLabel()}`);
@@ -1655,6 +1764,7 @@ function UserDashboard() {
     },
     onError: (err: any) => {
       toast.error(err.response?.data?.message || "Could not end lunch. Please try again.");
+      queryClient.invalidateQueries({ queryKey: ["user-profile"] });
     }
   });
 
@@ -3131,6 +3241,14 @@ function UserDashboard() {
                       initials={initials}
                     />
                   </Suspense>
+                ) : !locationOff ? (
+                  // Location is on; the phone has just not found itself. Not a
+                  // reason to stop: it is read again with the photo.
+                  <div className="flex flex-col items-center justify-center text-center p-4 gap-2">
+                    <MapPin className="h-8 w-8 text-amber-400" />
+                    <p className="text-[14px] font-semibold text-amber-300">Your location is not found yet</p>
+                    <p className="text-[12px] text-slate-300">You can go on. We check again when you take the photo.</p>
+                  </div>
                 ) : (
                   <div className="flex flex-col items-center justify-center text-center p-4 text-slate-400 gap-2">
                     <MapPin className="h-8 w-8 text-rose-500 animate-bounce" />
@@ -3163,7 +3281,7 @@ function UserDashboard() {
                   </Button>
                 </div>
                 <p className="text-[13px] font-medium text-slate-700 dark:text-slate-200 line-clamp-2 leading-relaxed">
-                  {address}
+                  {location || locationLoading || locationOff ? address : "Not found yet"}
                 </p>
                 {/* In words, not "LAT/LNG" and "±20m". The warning line is
                     the server's own cut-off (PUNCH_MAX_ACCURACY_M, 150m): it
@@ -3171,9 +3289,11 @@ function UserDashboard() {
                     was then refused on the server. */}
                 {locationAccuracy !== null && (
                   <p className={`text-[12px] font-semibold mt-0.5 ${locationAccuracy > WEAK_FIX_M ? "text-amber-600" : "text-emerald-600"}`}>
-                    {locationAccuracy > WEAK_FIX_M
-                      ? "⚠ Weak location signal. Go near a window or outside, then tap Find me again."
-                      : "✓ Location found"}
+                    {locationAccuracy >= ROUGH_FIX_M
+                      ? '⚠ Your phone shares only a rough location. Turn on "Precise location" for this app in your phone Settings.'
+                      : locationAccuracy > WEAK_FIX_M
+                        ? "⚠ Weak location signal. Go near a window or outside, then tap Find me again."
+                        : "✓ Location found"}
                   </p>
                 )}
               </div>
@@ -3225,23 +3345,23 @@ function UserDashboard() {
                 </button>
                 <Button
                   onClick={() => {
-                    // A WFH punch is never measured against a branch, so a
-                    // missing fix is not a blocker — sending them to the
-                    // location-help screen would be a dead end.
-                    if (profile?.branchId && !location && !wfhForThisPunch) {
+                    // Only a location that is switched off or not allowed stops
+                    // here; a slow one is read again with the photo. And a WFH
+                    // punch is never measured against a branch, so a missing
+                    // fix is not a blocker at all.
+                    if (profile?.branchId && !location && !wfhForThisPunch && locationOff) {
                       setShowLocationHelp(true);
                       return;
                     }
                     setShowLocationVerification(false);
                     openScanner("punch-in");
                   }}
-                  // Held while the fix is still coming in: a tap then saw
-                  // "no location" and threw up the enable-location help over a
-                  // phone whose GPS was working fine.
-                  disabled={locationLoading}
+                  // Held only while a location that WAS off is being checked
+                  // again. Waiting for a slow GPS is not the person's problem.
+                  disabled={locationLoading && locationOff}
                   className="flex-[1.4] h-12 bg-gradient-to-r from-[#501537] to-[#7B2453] hover:from-[#6B1C4B] hover:to-[#912D64] text-white font-bold rounded-xl shadow-xs border-none flex items-center justify-center gap-2 cursor-pointer transition-all text-[15px]"
                 >
-                  {locationLoading ? "Finding you…" : (<><Camera className="h-5 w-5" />Next: Selfie</>)}
+                  {locationLoading && locationOff ? "Finding you…" : (<><Camera className="h-5 w-5" />Next: Selfie</>)}
                 </Button>
               </div>
             </motion.div>
@@ -3410,13 +3530,17 @@ function UserDashboard() {
                 <Button
                   onClick={async () => {
                     setLocationLoading(true);
-                    const result = await acquirePosition();
+                    const result = await acquirePunchPosition();
                     setLocationLoading(false);
-                    if (result.ok) {
-                      setLocation({ lat: result.coords.lat, lng: result.coords.lng });
-                      setLocationAccuracy(result.coords.accuracy);
-                      setLocationFailReason(null);
-                      resolveAddress(result.coords.lat, result.coords.lng).then(setAddress);
+                    // "Not found yet" means it IS on now, which is all this
+                    // screen asks for. Keeping them here was a dead end.
+                    if (result.ok || result.reason === "timeout") {
+                      if (result.ok) {
+                        setLocation({ lat: result.coords.lat, lng: result.coords.lng });
+                        setLocationAccuracy(result.coords.accuracy);
+                        resolveAddress(result.coords.lat, result.coords.lng).then(setAddress);
+                      }
+                      setLocationFailReason(result.ok ? null : result.reason);
                       setShowLocationHelp(false);
                       const resume = pendingPunch;
                       setPendingPunch(null);

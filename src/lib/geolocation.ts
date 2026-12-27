@@ -5,6 +5,7 @@ import {
   AndroidSettings,
   IOSSettings,
 } from "capacitor-native-settings";
+import { getPunchFix, isUsable, type RecentFix } from "./punch-fix";
 
 // Unified, platform-aware GPS access for the punch-in / punch-out flow.
 //
@@ -29,7 +30,14 @@ export type LocationFailureReason =
   | "unsupported"; // no geolocation capability at all
 
 export type LocationResult =
-  | { ok: true; coords: Coords }
+  | {
+      ok: true;
+      coords: Coords;
+      /** When the phone took it. */
+      at: number;
+      /** Not a brand new, exact GPS reading: held from moments ago, network-based, or vague. */
+      quick?: boolean;
+    }
   | { ok: false; reason: LocationFailureReason; message: string };
 
 const POSITION_OPTS = {
@@ -81,6 +89,27 @@ export async function checkLocationPermission(): Promise<PermissionStatus> {
   }
 }
 
+function isAppleBrowser(): boolean {
+  return typeof navigator !== "undefined" && /iPhone|iPad|iPod/.test(navigator.userAgent);
+}
+
+/** A reading in our own shape, from either the browser or the native plugin. */
+function toResult(pos: { coords: { latitude: number; longitude: number; accuracy?: number | null }; timestamp?: number }): Extract<LocationResult, { ok: true }> {
+  // Some browsers report odd timestamps; a nonsense one means "just now".
+  const t = Number(pos.timestamp);
+  const at = Math.abs(Date.now() - t) < 10 * 60_000 ? t : Date.now();
+  return {
+    ok: true,
+    coords: { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy ?? null },
+    at,
+  };
+}
+
+const askBrowser = (opts: PositionOptions) =>
+  new Promise<GeolocationPosition>((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(resolve, reject, opts);
+  });
+
 function mapError(e: unknown): LocationResult {
   const err = e as { code?: number; message?: string };
   // Browser GeolocationPositionError codes.
@@ -90,13 +119,29 @@ function mapError(e: unknown): LocationResult {
     if (err.code === 2)
       return {
         ok: false,
-        reason: "unavailable",
+        // An iPhone answers "denied" when location is off and "unavailable" when
+        // it simply does not know yet, so there it must not read as switched off.
+        reason: isAppleBrowser() ? "timeout" : "unavailable",
         message: "Location is unavailable. Your device GPS / location services may be turned off.",
       };
     if (err.code === 3)
       return { ok: false, reason: "timeout", message: "Timed out while getting your location." };
   }
-  // Native plugin throws string messages instead of codes.
+  // The native plugin's own codes. Its messages are too alike to tell apart by
+  // words: "There was an error trying to obtain the location" is a phone that
+  // missed one reading, and it used to be read as "GPS is turned off", which
+  // took the Punch button away from somebody whose GPS was on.
+  const nativeCode = String((e as { code?: unknown } | null)?.code ?? "").match(/^OS-PLUG-GLOC-(\d+)$/);
+  if (nativeCode) {
+    const n = Number(nativeCode[1]);
+    if (n === 3) return { ok: false, reason: "denied", message: "Location permission was denied." };
+    // Services off, the "turn on location" request refused, or both location
+    // and network off: the person has to switch something on.
+    if (n === 7 || n === 9 || n === 17)
+      return { ok: false, reason: "unavailable", message: "Device location services are turned off." };
+    return { ok: false, reason: "timeout", message: err?.message || "Could not get your location in time." };
+  }
+  // Older plugin versions throw string messages without a code.
   const msg = (err?.message || "").toLowerCase();
   if (msg.includes("denied") || msg.includes("permission"))
     return { ok: false, reason: "denied", message: err?.message || "Location permission was denied." };
@@ -120,6 +165,49 @@ function mapError(e: unknown): LocationResult {
   };
 }
 
+// The newest good reading, whichever screen asked for it. A punch falls back to
+// it when the phone cannot get a new one quickly (see punch-fix.ts).
+let recentFix: RecentFix | null = null;
+function remember(result: LocationResult): LocationResult {
+  if (result.ok) {
+    if (isUsable(result.coords)) recentFix = { coords: result.coords, at: result.at };
+  }
+  // Switched off or refused: an earlier reading must not stand in for it.
+  else if (result.reason !== "timeout") recentFix = null;
+  return result;
+}
+/** Drop the remembered reading, e.g. after the server refused a punch on it. */
+export function forgetRecentFix(): void {
+  recentFix = null;
+}
+
+const COARSE_OPTS = { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 } as const;
+
+/** Network-based reading: seconds faster indoors, less exact. Never prompts. */
+async function acquireCoarse(): Promise<LocationResult> {
+  try {
+    if (!isNativeApp()) return toResult(await askBrowser(COARSE_OPTS));
+    // The plugin asks for permission by itself, and the person may still be
+    // reading that very question from the GPS try. Never put up a second one.
+    const perm = await Geolocation.checkPermissions();
+    if (perm.location !== "granted") {
+      return { ok: false, reason: "timeout", message: "Permission not granted yet." };
+    }
+    return toResult(await Geolocation.getCurrentPosition(COARSE_OPTS));
+  } catch (e) {
+    return mapError(e);
+  }
+}
+
+/** The location for a punch, without a long wait (see punch-fix.ts). */
+export function acquirePunchPosition(): Promise<LocationResult> {
+  return getPunchFix({
+    fresh: () => acquirePosition(),
+    coarse: acquireCoarse,
+    recent: () => recentFix,
+  });
+}
+
 // Acquire the current position.
 //   silent=true  → only returns a fix if permission is ALREADY granted; never
 //                  triggers a permission prompt (used for the passive load fetch).
@@ -128,6 +216,10 @@ function mapError(e: unknown): LocationResult {
 export async function acquirePosition(
   opts: { silent?: boolean } = {}
 ): Promise<LocationResult> {
+  return remember(await readPosition(opts));
+}
+
+async function readPosition(opts: { silent?: boolean }): Promise<LocationResult> {
   const silent = opts.silent ?? false;
   try {
     if (isNativeApp()) {
@@ -143,15 +235,7 @@ export async function acquirePosition(
       if (perm.location !== "granted") {
         return { ok: false, reason: "denied", message: "Location permission was denied." };
       }
-      const pos = await Geolocation.getCurrentPosition(POSITION_OPTS);
-      return {
-        ok: true,
-        coords: {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy: pos.coords.accuracy ?? null,
-        },
-      };
+      return toResult(await Geolocation.getCurrentPosition(POSITION_OPTS));
     }
 
     // Web / PWA
@@ -164,17 +248,15 @@ export async function acquirePosition(
         return { ok: false, reason: "denied", message: "Permission not granted yet." };
       }
     }
-    const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-      navigator.geolocation.getCurrentPosition(resolve, reject, POSITION_OPTS);
-    });
-    return {
-      ok: true,
-      coords: {
-        lat: pos.coords.latitude,
-        lng: pos.coords.longitude,
-        accuracy: pos.coords.accuracy ?? null,
-      },
-    };
+    try {
+      return toResult(await askBrowser(POSITION_OPTS));
+    } catch (e) {
+      // "Unavailable" is often only this one try. Ask the easier way once
+      // before telling anybody that their location is off. That one may be a
+      // minute old, so it is not passed off as a new reading.
+      if ((e as { code?: number })?.code !== 2) throw e;
+      return { ...toResult(await askBrowser(COARSE_OPTS)), quick: true };
+    }
   } catch (e) {
     return mapError(e);
   }
