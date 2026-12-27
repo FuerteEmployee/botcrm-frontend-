@@ -15,6 +15,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { CenterModal } from "@/components/shared/center-modal";
 import { LoadError } from "@/components/user/load-error";
+import { MyLeaveFilters, useMyLeaveFilters } from "@/components/leaves/my-leave-filters";
 import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { isNativeApp } from "@/lib/geolocation";
@@ -165,6 +166,10 @@ function UserLeaves() {
   const retryAll = () => { void refetchTypes(); void refetchBalances(); };
   const noLeaveTypes = typesLoaded && leaveTypes.length === 0;
   const selectedBalance = balancesLoaded ? balances.find((b) => b.id === leaveTypeId) : undefined;
+
+  // "My requests": this month by default, with a month switch, a longer time
+  // period, a leave type and a status to narrow it by.
+  const filters = useMyLeaveFilters(leaves, leaveTypes, balancePeriod);
   const leftWord = periodText ? ` ${periodText.short}` : "";
 
   // One date for everything but a range, so a half day can never be submitted
@@ -226,6 +231,7 @@ function UserLeaves() {
       });
       setOpen(false);
       resetForm();
+      filters.showDay(startDate);
     } catch {
       // toast already shown by the service; the form stays filled in so nothing
       // typed is lost and the person can fix the dates and send again
@@ -341,9 +347,20 @@ function UserLeaves() {
         </div>
       </section>
 
-      {/* The employee's own requests, newest first */}
+      {/* The employee's own requests, one month at a time unless they ask for more */}
       <section aria-label="My leave requests" className="max-w-4xl mx-auto space-y-3">
-        <h3 className="text-sm font-bold text-slate-600 dark:text-slate-300 text-left">My requests</h3>
+        <div className="flex min-h-10 items-center justify-between gap-3">
+          <h3 className="text-sm font-bold text-slate-600 dark:text-slate-300 text-left">My requests</h3>
+          {!filters.isDefault && leaves.length > 0 && (
+            <button
+              type="button"
+              onClick={filters.reset}
+              className="h-10 shrink-0 cursor-pointer rounded-xl px-3 text-sm font-semibold text-primary hover:bg-primary/5"
+            >
+              Back to this month
+            </button>
+          )}
+        </div>
 
         {leavesFailed && !leavesLoaded ? (
           <LoadError what="your leave requests" error={leavesError} onRetry={() => void refetchLeaves()} retrying={leavesFetching} />
@@ -355,7 +372,39 @@ function UserLeaves() {
           </div>
         ) : leaves.length > 0 ? (
           <div className="space-y-3.5">
-            {leaves.map((leave) => {
+            <MyLeaveFilters filters={filters} />
+
+            {/* A request still waiting must never be hidden just because it is
+                in another month. */}
+            {filters.pendingOutside > 0 && (
+              <button
+                type="button"
+                data-pending-elsewhere
+                onClick={filters.showPending}
+                className="flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-left text-sm font-medium text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+              >
+                <Clock className="h-4 w-4 shrink-0" />
+                <span className="min-w-0 flex-1">
+                  {filters.pendingOutside === 1 ? "1 request on other dates is" : `${filters.pendingOutside} requests on other dates are`} waiting for approval.
+                </span>
+                <span className="shrink-0 font-bold underline">Show</span>
+              </button>
+            )}
+
+            {filters.visible.length === 0 && (
+              <div data-no-match className="p-6 text-center bg-white/70 dark:bg-slate-900/40 border border-slate-100/50 dark:border-white/5 rounded-[24px]">
+                <Info className="h-7 w-7 text-slate-300 mx-auto mb-2" />
+                <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+                  {filters.status === "all" ? "No leave" : `No ${statusMeta(filters.status).label.toLowerCase()} leave`}
+                  {filters.period === "month" ? ` in ${filters.label}` : filters.period === "all" ? "" : " on these dates"}.
+                </p>
+                <Button variant="outline" onClick={filters.showAll} className="mt-3 h-11 rounded-xl px-4 text-sm font-semibold">
+                  Show all my leave ({leaves.length})
+                </Button>
+              </div>
+            )}
+
+            {filters.visible.map((leave) => {
               const meta = statusMeta(leave.status);
               const StatusIcon = meta.icon;
               return (
